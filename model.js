@@ -1,0 +1,228 @@
+"use strict";
+const classes = ["Warrior","Paladin","Hunter","Rogue","Priest","Shaman","Mage","Warlock","Druid","Unknown"];
+const roles = ["Tank","Healer","DPS"];
+const clone = obj => structuredClone(obj);
+function hasPlayer(raid,id) { return id !== 0 && raid.slots.includes(id) }
+function playerRole(raid,p) { return raid.roles[p.id] || p.role }
+function playerClass(raid,p) { return raid.classOverrides?.[p.id] ?? p.cls }
+function otherRaid(db,id) {
+  const size=db.raids[db.active].slots.length;
+  return db.raids.find((r,i)=>i!==db.active && r.slots.length===size && hasPlayer(r,id));
+}
+function onBench(db,id) {
+  const raid=db.raids[db.active];
+  return !raid.absent.includes(id) && !hasPlayer(raid,id) && !otherRaid(db,id);
+}
+function raidsOfSize(db){
+  return db.raids.map((r,i)=>({r,i})).filter(({r})=>r.slots.length===db.raids[db.active].slots.length);
+}
+function sharedBench(db,id){
+  const raids=raidsOfSize(db);
+  return !raids.some(({r})=>hasPlayer(r,id)) && raids.some(({r})=>!r.absent.includes(id));
+}
+// A slot is identified by its raid and offset. A player can have legacy
+// placements in multiple lineups, so an id alone cannot identify the source.
+function moveProblem(db,source,target){
+  const from=db.raids[source.raid],to=db.raids[target.raid];
+  if(!from||!to||from.slots.length!==to.slots.length)return "Choose raids of the same size.";
+  if(source.slot===-1){
+    if(target.slot===-1 || !sharedBench(db,source.id))return "Choose an available bench player.";
+  }else if(!source.id || from.slots[source.slot]!==source.id)return "Choose a player first.";
+  if(target.slot===-1)return "";
+  const back=to.slots[target.slot];
+  if(back===undefined)return "Choose a valid slot.";
+  if(source.slot>=0 && source.raid===target.raid)return "";
+  if(hasPlayer(to,source.id)||source.slot>=0&&hasPlayer(from,back))return "A player is already in the destination raid.";
+  if(to.absent.includes(source.id)||source.slot>=0&&from.absent.includes(back))return "A player is marked absent for the destination raid.";
+  return "";
+}
+function transfer(db,source,target){
+  const error=moveProblem(db,source,target);
+  if(error)throw Error(error);
+  const from=db.raids[source.raid],to=db.raids[target.raid];
+  const back=target.slot<0?0:to.slots[target.slot];
+  if(source.slot>=0)from.slots[source.slot]=back;
+  if(target.slot>=0)to.slots[target.slot]=source.id;
+  if(from===to||source.slot<0||target.slot<0)return;
+  // Carry the displayed spec and character name with each player. Keep
+  // the other raid's previous overrides available for a return transfer.
+  for(const id of [source.id,back].filter(Boolean)){
+    for(const key of ["roles","classOverrides","aliases"]){
+      const a=from[key]?.[id],b=to[key]?.[id];
+      if(a===undefined&&b===undefined)continue;
+      from[key]??={};to[key]??={};
+      if(b===undefined)delete from[key][id];else from[key][id]=b;
+      if(a===undefined)delete to[key][id];else to[key][id]=a;
+    }
+  }
+}
+function place(raid,id,index) {
+  if (!id || raid.absent.includes(id) || index < -1 || index >= raid.slots.length) return;
+  const from = raid.slots.indexOf(id);
+  if (from >= 0) raid.slots[from] = index === -1 ? 0 : raid.slots[index];
+  if (index >= 0) raid.slots[index] = id;
+}
+function toggleAbsent(raid,id) {
+  if (raid.absent.includes(id)) raid.absent = raid.absent.filter(n=>n!==id);
+  else { place(raid,id,-1); raid.absent.push(id) }
+}
+function emptyRaid() {
+  return {name:"New raid",start:"19:30",end:"23:00",date:"",slots:Array(20).fill(0),
+    roles:{},absent:[],tasks:[],totems:[],boss:[],bossName:"",notes:""};
+}
+function assignments(raid) { return [...raid.tasks,...raid.totems,...raid.boss] }
+function missing(raid,t) {
+  return !hasPlayer(raid,t.who) || [t.target,t.kick].some(n=>n && !hasPlayer(raid,n));
+}
+// Fill only open seats. Prioritise primary roles, then eligible off-specs.
+// Spread shamans and avoid repeating classes inside a party when possible.
+function fill(db,tanks,healers) {
+  const raid=clone(db.raids[db.active]);
+  const players=db.players;
+  const available=players.filter(p=>onBench(db,p.id));
+  const counts = {Tank:0,Healer:0,DPS:0};
+  const byId = id=>players.find(p=>p.id===id);
+  for(const id of raid.slots) if(id) counts[playerRole(raid,byId(id))]++;
+  const moves = [];
+  for(const role of roles) {
+    const target = {Tank:tanks,Healer:healers,DPS:raid.slots.length}[role];
+    while(counts[role]<target && raid.slots.includes(0)) {
+      let best = null;
+      for(const p of available) {
+        const primary = playerRole(raid,p)===role;
+        if(!primary && (raid.roles[p.id] || p.alt!==role)) continue;
+        raid.slots.forEach((id,i)=>{
+          if(id) return;
+          const start=i-i%5;
+          const group=raid.slots.slice(start,start+5).filter(Boolean).map(byId);
+          const duplicates=group.some(q=>playerClass(raid,q)===playerClass(raid,p));
+          let score=(primary?100:0) - group.length - (duplicates?8:0);
+          if(playerClass(raid,p)===5 && !duplicates) score+=12;
+          if(role!=="DPS" && group.some(q=>playerRole(raid,q)===role)) score-=15;
+          if(!best || score>best.score) best={p,i,score};
+        });
+      }
+      if(!best) break;
+      const {p,i}=best;
+      place(raid,p.id,i);
+      if(role!==p.role) raid.roles[p.id]=role;
+      available.splice(available.indexOf(p),1);
+      counts[role]++;
+      moves.push({id:p.id,i,role});
+    }
+  }
+  return {moves,counts,result:raid};
+}
+function snapshot(db) {
+  const raid = clone(db.raids[db.active]);
+  const ids = new Set(raid.slots.filter(Boolean));
+  for (const t of assignments(raid)) for (const n of [t.who,t.target,t.kick]) if(n) ids.add(n);
+  raid.absent=[];
+  raid.roles=Object.fromEntries(Object.entries(raid.roles).filter(([id])=>ids.has(+id)));
+  raid.classOverrides=Object.fromEntries(Object.entries(raid.classOverrides||{}).filter(([id])=>ids.has(+id)));
+  raid.aliases=Object.fromEntries(Object.entries(raid.aliases||{}).filter(([id])=>ids.has(+id)));
+  return {version:2,players:db.players.filter(p=>ids.has(p.id)),raids:[raid],active:0};
+}
+// Upgrade the original German defaults on load. Preserve custom text and player names.
+const legacyLabels = new Map(Object.entries({
+  "Mittwoch": "Wednesday",
+  "Donnerstag": "Thursday",
+  "Heiler": "Healer",
+  "DD": "DPS",
+  "Trashheal": "Trash healing",
+  "Chainheal vom jeweiligen Tank": "Cast Chain Heal on the assigned tank",
+  "erster toter tank": "First tank to die",
+  "Fluch": "Curse",
+  "Imp-Buff": "Imp buff",
+  "Anregen": "Innervate",
+  "Falls das Mana der Heiler reicht": "If healers have enough mana",
+  "Manaspring": "Mana Spring",
+  "Hstream *(FR)": "Healing Stream (FR if needed)",
+  "Hstream": "Healing Stream",
+  "*(Earthbind)": "Earthbind if needed",
+  "Frostresi.": "Frost Resistance",
+  "Str o Earth": "Strength of Earth",
+  "Nature Res.": "Nature Resistance",
+  "WF": "Windfury",
+  "Agy": "Grace of Air",
+  "unten l. an der rampe": "Bottom left by the ramp",
+  "Links an der Wand tanken": "Tank along the left wall",
+  "Adds kiten": "Kite adds",
+  "Grüne flächen b. Sendariel": "Green pools near Sendariel",
+  "Eistrap fürs kiten legen": "Place Frost Trap for kiting",
+  "mittig im raum": "Middle of the room"
+}));
+function upgrade(db) {
+  const label=s=>legacyLabels.get(s)??s;
+  for(const p of db.players) {
+    p.role=label(p.role);
+    p.alt=label(p.alt);
+  }
+  for(const r of db.raids) {
+    r.name=r.name.replace(/^(Mittwoch|Donnerstag|Neuer Raid)((?: \(Kopie\))*)$/,(_,name,copies)=>
+      (name==="Neuer Raid"?"New raid":label(name))+copies.replaceAll("(Kopie)","(Copy)"));
+    for(const key of Object.keys(r.roles))r.roles[key]=label(r.roles[key]);
+    for(const t of r.tasks)t.type=label(t.type);
+    for(const t of [...r.tasks,...r.boss]){
+      t.detail=label(t.detail);
+      t.note=label(t.note);
+    }
+    for(const t of r.totems)t.items=t.items.map(label);
+    r.notes=r.notes
+      .replace(/Tremor, Grounding, Cleansing nach Bedarf\. Frost- und Naturresi vorsorglich mitstellen\. (\S+) hat einen zweiten Build mit verbessertem Manaspring\./,
+        "Use Tremor, Grounding and Cleansing as needed. Keep Frost and Nature Resistance up. $1 has a second spec with improved Mana Spring.")
+      .replace(/Im Sheet steht „([^“]+)“ bei Trashheal und Totems\. Bitte prüfen, ob „([^“]+)“ gemeint ist\./,
+        "The sheet lists $1 for trash healing and totems. Check whether this means $2.");
+  }
+  db.version=2;
+}
+// Add new templates once to existing installations, without changing edited raids.
+// Never bring the local roster into a shared snapshot or an imported backup.
+function loadLocal(data,seed) {
+  const legacy=data?.version===1;
+  const saved=validate(data);
+  if(!legacy || saved.raids.some(r=>r.slots.length===10) || saved.raids.length>96)return saved;
+  const existing=new Map(saved.players.map(p=>[p.id,p.name]));
+  const matched=new Set(seed.players.filter(p=>existing.get(p.id)===p.name).map(p=>p.id));
+  for(const template of seed.raids.filter(r=>r.slots.length===10)){
+    const r=clone(template);
+    r.slots=r.slots.map(id=>matched.has(id)?id:0);
+    for(const entries of [r.aliases,r.classOverrides,r.roles]){
+      for(const id of Object.keys(entries||{}))if(!matched.has(+id))delete entries[id];
+    }
+    saved.raids.push(r);
+  }
+  return validate(saved);
+}
+function validate(db) {
+  if(db?.version===1)upgrade(db);
+  function check(test) { if(!test) throw Error("Invalid raid data") }
+  const str = s=>typeof s==="string" && s.length<=5000;
+  const list = (a,n=500)=>Array.isArray(a) && a.length<=n;
+  const ids = new Set(), names = new Set();
+  check(db?.version===2 && list(db.players) && list(db.raids,100) && Number.isInteger(db.active) && db.raids[db.active]);
+  for(const p of db.players) {
+    check(Number.isSafeInteger(p.id) && p.id>0 && p.id<1e9 && !ids.has(p.id));
+    check(str(p.name) && p.name.trim() && !names.has(p.name.toLowerCase()));
+    check(Number.isInteger(p.cls) && classes[p.cls] && roles.includes(p.role) && (!p.alt || roles.includes(p.alt)));
+    ids.add(p.id); names.add(p.name.toLowerCase());
+  }
+  const ref = id=>id===0 || ids.has(id);
+  for(const r of db.raids) {
+    check([r.name,r.date,r.start,r.end,r.notes,r.bossName].every(str) && r.name.trim());
+    check(!r.date || /^\d{4}-\d\d-\d\d$/.test(r.date));
+    check(list(r.slots,40) && r.slots.length && r.slots.length%5===0 && r.slots.every(ref));
+    check(list(r.absent) && r.absent.every(id=>ids.has(id)));
+    const taken=r.slots.filter(Boolean).concat(r.absent);
+    check(new Set(taken).size===taken.length && r.roles && typeof r.roles==="object" && !Array.isArray(r.roles));
+    for(const [id,role] of Object.entries(r.roles)) check(ids.has(+id) && roles.includes(role));
+    for(const [id,cls] of Object.entries(r.classOverrides||{})) check(ids.has(+id) && Number.isInteger(cls) && classes[cls]);
+    for(const [id,name] of Object.entries(r.aliases||{}))check(ids.has(+id) && str(name) && name.trim());
+    check(r.afterMain===undefined || typeof r.afterMain==="boolean");
+    check([r.tasks,r.totems,r.boss].every(a=>list(a,200)));
+    for(const t of r.tasks) check(str(t.type) && ref(t.who) && ref(t.target) && str(t.detail) && str(t.note));
+    for(const t of r.totems) check(ref(t.who) && list(t.items,4) && t.items.length===4 && t.items.every(str));
+    for(const t of r.boss) check(ref(t.who) && ref(t.target) && ref(t.kick) && str(t.detail) && str(t.note));
+  }
+  return db;
+}
