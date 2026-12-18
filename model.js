@@ -181,6 +181,17 @@ function upgrade(db) {
 function loadLocal(data,seed) {
   const legacy=data?.version===1;
   const saved=validate(data);
+  // The original Pages build saved its empty template even on a tab switch.
+  // Only replace an untouched template. Never merge unrelated player ids.
+  if(seed.players.length && !saved.players.length && saved.raids.length===seed.raids.length &&
+    saved.raids.every((r,i)=>{
+      const base=seed.raids[i];
+      return r.name===base.name && r.start===base.start && r.end===base.end &&
+        !!r.afterMain===!!base.afterMain && r.slots.length===base.slots.length &&
+        !r.date && !r.notes && !r.bossName && !assignments(r).length;
+    })){
+    return {...clone(seed),active:saved.active};
+  }
   if(!legacy || saved.raids.some(r=>r.slots.length===10) || saved.raids.length>96)return saved;
   const existing=new Map(saved.players.map(p=>[p.id,p.name]));
   const matched=new Set(seed.players.filter(p=>existing.get(p.id)===p.name).map(p=>p.id));

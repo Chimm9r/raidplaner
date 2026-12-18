@@ -444,7 +444,8 @@ async function copyText(s){
 }
 function settings(){
   modal("Data & settings",`<p>Raids and your roster are saved in this browser. Download a backup before switching devices or URLs.</p>
-    <div class="stack">${btn("backup","download","Back up all raids and roster","plain")}${btn("import","upload","Import JSON","plain")}${btn("editRaid","pencil","Edit raid","plain")}</div>
+    <div class="stack">${btn("backup","download","Back up all raids and roster","plain")}${btn("import","upload","Import JSON","plain")}${btn("editRaid","pencil","Edit raid","plain")}
+    ${initial.players.length?btn("restoreGuild","refresh-cw","Load published guild plan","plain"):""}</div>
     <p>Drag players onto slots or the bench. Click a player to swap slots, mark them absent or change their role. Press Ctrl+Z to undo.</p>`);
 }
 document.addEventListener("click",async e=>{
@@ -492,6 +493,12 @@ document.addEventListener("click",async e=>{
     case "remove":change(()=>raid[arg].splice(+num,1));break;
     case "notes":modal("Raid notes",`<textarea name="notes" maxlength="5000">${esc(raid.notes)}</textarea>`,"Save",f=>change(()=>raid.notes=f.notes));break;
     case "settings":settings();break;
+    case "restoreGuild":
+      confirmAction("Load published guild plan?",
+        "Replace this browser’s plan with the published roster and all "+initial.raids.length+" raids? Back up local edits first.",
+        "Load guild plan",()=>change(()=>{
+          db=clone(initial);overview=true;view="plan";query=filter="";absences=false;
+        },"Published guild plan loaded"));break;
     case "share":if(multi())pickRaidFor("shareOne");else share();break;
     case "shareOne":db.active=id;save();render();share();break;
     case "discord":await copyText(discord());break;

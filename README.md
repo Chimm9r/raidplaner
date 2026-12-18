@@ -21,8 +21,8 @@ The planner checks for absences and duplicate placements in both destination rai
 
 - Data lives in the current browser profile at the current address. Use one tab for planning. There is no live synchronization. Use Ctrl+Z and Ctrl+Y to undo or redo edits in the current session.
 - Use the settings button to back up all raids and players before changing devices, clearing site data or importing JSON. Importing replaces the local plan after confirmation.
-- Publish only the extracted contents of the GitHub Pages ZIP. Keep the private roster, local seed and JSON backups outside the repository.
+- This site loads the public guild roster and six raid lineups from `seed.js`. Names, assignments and raid notes in that file are public. Keep personal contact information and private backups out of the repository.
 - Place the files and `assets` directory at the branch root. Under **Settings → Pages → Deploy from a branch**, select the branch and **/(root)**. See [GitHub's publishing instructions](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site).
-- On the hosted site, the planner imports the private JSON. Raiders only need the read-only link from **Share**.
+- Existing local edits take precedence. Choose **Settings → Load published guild plan** to replace your local plan with the published version. Use **Share** for a read-only snapshot of a locally edited raid.
 
 Inter, Cinzel and Lucide are bundled locally. See [licenses](assets/licenses.txt).
