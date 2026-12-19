@@ -15,6 +15,7 @@ Use **Settings → Back up all raids and roster** before replacing the plan. **D
 Use **+** and paste a Web View link or event ID. Check the date, Berlin time and size before creating the raid. The week runs Wednesday through Tuesday. Each raid size has its own bench per week. Duplicate links open the existing raid.
 
 - Drag a confirmed player from **Available** onto a slot, or tap both. **Auto-fill** uses only eligible players for that day. Unrecognized names appear as guests. Absent, tentative, queued and late players are excluded from automatic selection.
+- In **Sync**, use **Add to roster** next to an unknown sign-up or guest. Check the character name, class, main spec and role before choosing **Apply sign-ups**. The player stays on the roster across raids. The original Raid-Helper name helps match future sign-ups. To cancel an addition, choose **Skip** or select an existing player.
 - **Sync** fetches a preview. Review nickname matches, select one spec for duplicate names and check who would leave the lineup before applying. **Change event** accepts a Web View link, a Discord message link, an event ID or exported event JSON. Changing the link does not change the destination date. The **Raid-Helper** button on the original plan also supports importing an event.
 - **Assignments** on each raid opens that raid's own tasks, totems, boss assignments and notes. You can select confirmed players before assigning their group. Warnings remain until they have a slot.
 - The planner reads the public Raid-Helper event API. It never writes to Discord.

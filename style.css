@@ -306,6 +306,13 @@ dialog:has(.rhRows){width:min(720px,94%);padding:20px}
 .rhRows{overflow:auto;max-height:39vh;min-height:90px}
 .rhRow{display:grid;grid-template-columns:1.15fr .85fr 1.25fr;align-items:center;gap:10px;border-bottom:1px solid var(--line);padding:7px 4px;font-size:13px;overflow-wrap:anywhere}
 .rhRow small{display:block}
+.rhRow .rhAdd{margin-top:5px;font-size:12px;min-height:28px;padding:0 9px;gap:6px;color:var(--gold);background:#f3be6c10;border-color:#f3be6c55}
+.rhRow .rhAdd:hover{background:#f3be6c24}
+.rhDraft{grid-column:1/-1;display:grid;grid-template-columns:1.3fr 1fr 1fr .85fr;gap:8px;padding:10px;border:1px solid #f3be6c40;background:#14161b;border-radius:8px}
+.rhDraft label{font-size:12px}
+.rhDraft input,.rhDraft select{width:100%;padding:6px}
+.rhRow:has(.rhDraft:not([hidden])) [data-field="id"]{color:var(--gold)}
+@media(max-width:600px){.rhDraft{grid-template-columns:1fr 1fr}}
 dialog:has(.rhRows) form{gap:10px}
 dialog:has(.rhRows) footer{position:sticky;bottom:0;background:var(--panel)}
 @media(max-width:1050px){.signupCards{grid-template-columns:repeat(2,minmax(0,1fr))}}

@@ -215,7 +215,8 @@ function snapshot(db) {
   raid.roles=Object.fromEntries(Object.entries(raid.roles).filter(([id])=>ids.has(+id)));
   raid.classOverrides=Object.fromEntries(Object.entries(raid.classOverrides||{}).filter(([id])=>ids.has(+id)));
   raid.aliases=Object.fromEntries(Object.entries(raid.aliases||{}).filter(([id])=>ids.has(+id)));
-  return {version:2,players:db.players.filter(p=>ids.has(p.id)),raids:[raid],active:0};
+  const players=db.players.filter(p=>ids.has(p.id)).map(({helperName,...player})=>player);
+  return {version:2,players,raids:[raid],active:0};
 }
 // Upgrade the original German defaults on load. Preserve custom text and player names.
 const legacyLabels = new Map(Object.entries({
@@ -310,7 +311,7 @@ function validate(db) {
     check(Number.isSafeInteger(p.id) && p.id>0 && p.id<1e9 && !ids.has(p.id));
     check(str(p.name) && p.name.trim() && !names.has(p.name.toLowerCase()));
     check(Number.isInteger(p.cls) && classes[p.cls] && roles.includes(p.role) && (!p.alt || roles.includes(p.alt)));
-    for(const s of [p.spec,p.offSpec])check(s===undefined||str(s)&&s.length<=80);
+    for(const s of [p.spec,p.offSpec,p.helperName])check(s===undefined||str(s)&&s.length<=80);
     ids.add(p.id); names.add(p.name.toLowerCase());
   }
   const ref = id=>id===0 || ids.has(id);

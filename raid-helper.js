@@ -57,6 +57,7 @@ function matchSignups(data,target,event){
   }
   for(const p of data.players){
     add(p.name,p.id);
+    if(p.helperName)add(p.helperName,p.id);
     if(normalizeName(p.name)==="eqki")add("eKqi",p.id);
   }
   for(const r of data.raids)for(const [id,alias] of Object.entries(r.aliases||{}))add(alias,+id);
@@ -82,19 +83,35 @@ function matchSignups(data,target,event){
 // Work on a copy. No sign-up, replacement or role change is persisted until Apply.
 function signUpPlan(original,target,eventId,rows,{strict,rolesFromEvent,guests=false}){
   const data=clone(original),r=data.raids[target],before=r.slots.slice();
-  const used=new Set(),matches=[],states={},conflicts=[],blocked=[],added=[];
+  const used=new Set(),matches=[],states={},conflicts=[],blocked=[],added=[],errors=[];
   let skipped=0;
   let nextId=1+Math.max(0,...data.players.map(p=>p.id));
   for(const row of rows){
     if(!row.id){skipped++;continue}
     let id=row.id;
+    const draft=id===-1?row.draft:null;
     if(id===-1){
-      if(data.players.some(p=>normalizeName(p.name)===row.key)||data.players.length>=500){
-        conflicts.push(row.name);continue;
+      const name=(draft?.name??row.name).trim();
+      const guest=row.guestId&&data.players.find(p=>p.id===row.guestId&&p.guest);
+      if(!name){errors.push("Enter a character name for "+row.name);continue}
+      const key=normalizeName(name);
+      const existing=data.players.find(p=>p!==guest&&[p.name,p.helperName].some(s=>s&&[key,row.key].includes(normalizeName(s))));
+      const alias=data.raids.some(raid=>Object.entries(raid.aliases||{}).some(([id,s])=>+id!==guest?.id&&normalizeName(s)===key));
+      if(existing||alias){errors.push(name+" is already linked. Select the existing player instead.");continue}
+      if(!guest&&data.players.length>=500){errors.push("Roster limit reached (500 players).");continue}
+      if(guest&&used.has(guest.id)){conflicts.push(guest.name);continue}
+      const p=guest||{id:nextId++,alt:""};
+      id=p.id;
+      Object.assign(p,{name,cls:draft?.cls??(row.cls<0?9:row.cls),role:draft?.role||row.role||"DPS",guest:guests});
+      if(draft){
+        p.spec=draft.spec.trim();
+        if(key!==row.key)p.helperName=row.name;
+        if(guest&&rolesFromEvent&&row.state==="Signed up"){
+          if(r.classOverrides)delete r.classOverrides[id];
+        }
       }
-      id=nextId++;
-      data.players.push({id,name:row.name,cls:row.cls<0?9:row.cls,role:row.role||"DPS",alt:"",guest:guests});
-      added.push(row.name);
+      if(!guest)data.players.push(p);
+      added.push(name);
     }
     const p=data.players.find(q=>q.id===id);
     if(!p||used.has(id)){conflicts.push(p?.name||row.name);continue}
@@ -102,7 +119,8 @@ function signUpPlan(original,target,eventId,rows,{strict,rolesFromEvent,guests=f
     states[id]=row.state;
     if(rows.filter(x=>x.key===row.key&&x.job===row.job).length===1)matches.push({key:row.key,job:row.job,id});
     if(row.state!=="Signed up")continue;
-    if(rolesFromEvent){
+    if(rolesFromEvent&&draft)r.roles[id]=p.role;
+    if(rolesFromEvent&&!draft){
       if(row.role)r.roles[id]=row.role;
       if(row.cls>=0){r.classOverrides??={};r.classOverrides[id]=row.cls}
       if(row.spec&&playerClass(r,p)===p.cls){
@@ -130,7 +148,7 @@ function signUpPlan(original,target,eventId,rows,{strict,rolesFromEvent,guests=f
   else delete r.eventId;
   data.active=target;
   const removed=before.filter(id=>id&&r.absent.includes(id)).map(id=>r.aliases?.[id]||data.players.find(p=>p.id===id).name);
-  return {data,removed,skipped,added,conflicts,blocked,matched:used.size};
+  return {data,removed,skipped,added,conflicts,errors,blocked,matched:used.size};
 }
 
 async function readRaidHelper(raw){
@@ -227,14 +245,34 @@ function reviewHelper(target,event,source){
   const sorted=[...db.players].sort((a,b)=>a.name.localeCompare(b.name,"en"));
   const preview=rows.map((entry,i)=>{
     const detail=[entry.job,entry.spec,entry.role].filter(Boolean).join(" · ");
-    const canAdd=!db.players.some(p=>normalizeName(p.name)===entry.key);
+    const match=db.players.find(p=>p.id===entry.id);
+    const guest=match?.guest?match:null;
+    const canAdd=!!guest||((!match||entry.reason==="Nickname match")&&!db.players.some(p=>normalizeName(p.name)===entry.key));
+    const note=guest?"Guest":entry.reason==="Unknown"?"Not in roster":entry.reason;
+    if(canAdd){
+      entry.guestId=guest?.id;
+      entry.draft={
+        name:(guest?.name||entry.name).split(/\s*\/\s*|\s+-\s+/)[0].trim(),
+        cls:entry.cls>=0?entry.cls:guest?.cls??9,
+        spec:(guest?.spec||entry.spec||"").slice(0,80),
+        role:entry.role||guest?.role||"DPS"
+      };
+    }
     return `<div class="rhRow">
-      <div><b>${esc(entry.name)}</b><small>${esc(detail)}</small>${entry.reason?`<small class="warn">${entry.reason}</small>`:""}</div>
+      <div><b>${esc(entry.name)}</b><small>${esc(detail)}</small>
+        ${note?`<small class="warn" data-reason>${esc(note)}</small>`:""}
+        ${canAdd?`<button type="button" class="rhAdd" data-add="${i}" ${match&&!guest?"hidden":""}>${icon("user-plus",14)}Add to roster</button>`:""}</div>
       <select aria-label="Status for ${esc(entry.name)}" data-index="${i}" data-field="state">${signUpStates.map(s=>option(s,s,entry.state)).join("")}</select>
       <select aria-label="Roster match for ${esc(entry.name)}" data-index="${i}" data-field="id">
         ${option(0,"Skip",entry.id)}${canAdd?option(-1,"+ Add to roster",entry.id):""}
-        ${sorted.map(p=>option(p.id,p.name+" · "+classes[playerClass(r,p)],entry.id)).join("")}
+        ${sorted.map(p=>option(p.id,p.name+" · "+classes[playerClass(r,p)]+(p.guest?" · Guest":""),entry.id)).join("")}
       </select>
+      ${canAdd?`<div class="rhDraft" hidden>
+        <label>Character name<input data-new="name" maxlength="80" value="${esc(entry.draft.name)}"></label>
+        <label>Class<select data-new="cls">${classes.map((s,n)=>option(n,s,entry.draft.cls)).join("")}</select></label>
+        <label>Main spec<input data-new="spec" maxlength="80" value="${esc(entry.draft.spec)}" placeholder="Optional"></label>
+        <label>Role<select data-new="role">${roleOptions(entry.draft.role)}</select></label>
+      </div>`:""}
     </div>`;
   }).join("");
   let plan;
@@ -249,7 +287,7 @@ function reviewHelper(target,event,source){
     <div class="rhRows">${preview}</div>
     <small>Only signed-up players are eligible among imported entries. Other responses free their slots. Skipped names are ignored. Applying updates changes the shared plan.</small>
     ${btn("rhBack","undo-2","Change event","quiet")}`,"Apply sign-ups",()=>{
-      if(!plan?.matched||plan.conflicts.length)return;
+      if(!plan?.matched||plan.conflicts.length||plan.errors.length)return;
       failedEvents.delete(event.eventId);
       change(()=>{
         db=plan.data;view="plan";overview=false;absences=false;query=filter="";
@@ -260,6 +298,7 @@ function reviewHelper(target,event,source){
   function refresh(){
     plan=signUpPlan(db,target,event.eventId,rows,{strict:form.elements.strict.checked,rolesFromEvent:form.elements.specs.checked});
     const lines=[
+      [plan.errors,"Check roster entries"],
       [plan.conflicts,"Resolve duplicate matches"],
       [plan.removed,"Will leave the lineup"],
       [plan.blocked,"In another raid"],
@@ -269,11 +308,35 @@ function reviewHelper(target,event,source){
     $("#rhSummary").innerHTML=`<b>${counts.map(([s,n])=>n+" "+s).join(" · ")}</b>
       <p>${plan.matched} matched · ${plan.skipped} skipped · ${plan.removed.length} slots freed</p>
       ${lines.map(([names,label])=>names.length?`<p class="warn">${label} — ${esc(names.join(", "))}</p>`:"").join("")}`;
-    form.querySelector("footer .primary").disabled=!plan.matched||!!plan.conflicts.length;
+    form.querySelector("footer .primary").disabled=!plan.matched||!!plan.conflicts.length||!!plan.errors.length;
   }
-  form.onchange=e=>{
-    const {index,field}=e.target.dataset;
-    if(index!==undefined)rows[+index][field]=field==="id"?+e.target.value:e.target.value;
+  for(const button of form.querySelectorAll("[data-add]")){
+    button.onclick=()=>{
+      const line=button.closest(".rhRow");
+      const select=line.querySelector('[data-field="id"]');
+      select.value="-1";
+      select.dispatchEvent(new Event("input",{bubbles:true}));
+      const name=line.querySelector('[data-new="name"]');
+      name.focus();name.select();
+    };
+  }
+  form.oninput=e=>{
+    const {index,field,new:prop}=e.target.dataset;
+    const line=e.target.closest(".rhRow");
+    if(prop){
+      const entry=rows[+line.querySelector("[data-add]").dataset.add];
+      entry.draft[prop]=prop==="cls"?+e.target.value:e.target.value;
+    }else if(index!==undefined){
+      const entry=rows[+index];
+      entry[field]=field==="id"?+e.target.value:e.target.value;
+      if(field==="id"&&entry.draft){
+        const adding=entry.id===-1;
+        line.querySelector(".rhDraft").hidden=!adding;
+        line.querySelector("[data-add]").hidden=adding||!!entry.id&&entry.id!==entry.guestId;
+        const reason=line.querySelector("[data-reason]");
+        if(reason)reason.hidden=adding||!!entry.id&&entry.id!==entry.guestId&&entry.reason!=="Duplicate name";
+      }
+    }
     refresh();
   };
   dialog.scrollTop=0;refresh();
@@ -356,7 +419,7 @@ function firstEventPlan(original,index,event){
     }else if(!row.id&&row.reason==="Unknown"&&row.state==="Signed up")row.id=-1;
   }
   const plan=signUpPlan(original,index,event.eventId,rows,{strict:true,rolesFromEvent:true,guests:true});
-  if(plan.conflicts.length)throw Error("Check conflicting names in Sync.");
+  if(plan.conflicts.length||plan.errors.length)throw Error("Check conflicting names in Sync.");
   plan.data.raids[index].helper.alternatives=alternatives;
   plan.data.active=original.active;
   return plan.data;
