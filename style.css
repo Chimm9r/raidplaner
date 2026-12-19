@@ -110,6 +110,14 @@ select{color:var(--soft)}
 #list .avatar{width:30px;height:30px}
 #list p{grid-column:1/-1}
 .all #list{grid-template-columns:repeat(3,minmax(0,1fr))}
+.all #list.byClass{display:block;column-count:3;column-gap:18px}
+.rosterClass{break-inside:avoid;display:grid;grid-template-columns:minmax(0,1fr);gap:6px;padding-bottom:16px}
+.rosterClass h3{display:flex;align-items:center;gap:8px;margin:0 0 2px;color:var(--class);font-size:14px}
+.rosterClass h3 small{font-variant-numeric:tabular-nums}
+.rosterClass h3::after{content:"";flex:1;height:1px;background:var(--line)}
+.all #list.byClass .player>small{display:none}
+@media(max-width:1220px){.all #list.byClass{column-count:2}}
+@media(max-width:600px){.all #list.byClass{column-count:1}}
 .all .player>small{font-size:12px}
 .absent .avatar{filter:grayscale(1)}
 .dragging{opacity:.36}
@@ -170,6 +178,8 @@ textarea{width:100%;min-height:180px;resize:vertical}
   .all .player>small{display:none}
 }
 @media(max-width:600px){
+  .roster.all .actions .search{flex:1 0 100%}
+  .roster.all .actions>*{flex:1 1 auto}
   .wrap{width:calc(100% - 24px)}.tools .primary{padding:0 11px;font-size:12px;min-height:34px}
   .hero{background-position:64% 42%;background-image:linear-gradient(90deg,#0d0e13aa,transparent 95%),linear-gradient(0deg,#0e1014ba,transparent 65%),url(assets/banner.png)}
   h1{font-size:27px;margin:6px 0 15px}.when{width:100%;margin:0;height:29px}

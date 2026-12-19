@@ -237,7 +237,22 @@ function renderList(){
   const list=db.players.filter(p=>(!p.guest||raid.helper?.states[p.id]==="Signed up"||taken(p.id))&&(all||(absences?away(p.id):onBench(db,p.id))) &&
     (!filter||(all?p.role:roleOf(p))===filter||p.alt===filter) && [p.name,nameOf(p.id),classes[clsOf(p)],p.spec,p.offSpec].join(" ").toLowerCase().includes(query.trim().toLowerCase()))
     .sort((a,b)=>(byClass?classes[a.cls].localeCompare(classes[b.cls],"en"):0)||a.name.localeCompare(b.name,"en"));
-  $("#list").innerHTML=list.map(p=>card(p,-1,all)).join("")||`<p>${query||filter?"No matches.":absences?"No absences.":"No players available on the bench."}</p>`;
+  const container=$("#list");
+  container.classList.toggle("byClass",byClass&&list.length>0);
+  if(byClass&&list.length){
+    const groups=new Map();
+    for(const p of list){
+      if(!groups.has(p.cls))groups.set(p.cls,[]);
+      groups.get(p.cls).push(p);
+    }
+    container.innerHTML=[...groups].map(([cls,players])=>`
+      <section class="rosterClass c${cls}">
+        <h3>${classes[cls]} <small>${players.length}</small></h3>
+        ${players.map(p=>card(p,-1,true)).join("")}
+      </section>`).join("");
+    return;
+  }
+  container.innerHTML=list.map(p=>card(p,-1,all)).join("")||`<p>${query||filter?"No matches.":absences?"No absences.":"No players available on the bench."}</p>`;
 }
 function specFields(p) {
   const selected=usesOffSpec(raid,p)?"off":roleOf(p)===p.role&&clsOf(p)===p.cls?"main":"custom";
