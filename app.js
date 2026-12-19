@@ -12,6 +12,8 @@ const roleOptions=r=>roles.map(s=>option(s,s,r)).join("");
 let db,raid,view="plan",readonly=true,query="",filter="",absences=false,saveError=false;
 let undo=[],redo=[],dragId=0,timer;
 let overview=true, picked=null, dragSource=null;
+let rosterSort="name";
+try{if(localStorage.getItem(key+":rosterSort")==="class")rosterSort="class"}catch{}
 const pById=id=>db.players.find(p=>p.id===id);
 const nameOf=id=>raid.aliases?.[id]||pById(id)?.name||"Open";
 const roleOf=p=>playerRole(raid,p);
@@ -222,7 +224,8 @@ function roster(all){
   const n=db.players.filter(p=>onBench(db,p.id)).length;
   return `<section class="roster ${all?'all':''}" ${all?"":'data-seat="-1"'}><div class="bar">
     <div class="heading"><h2>${all?"Roster":"Bench"}</h2><span class="badge">${all?db.players.filter(p=>!p.guest||raid.helper?.states[p.id]==="Signed up"||taken(p.id)).length:n}</span>
-    ${all?"":btn("absences","user-round-x","Unavailable ("+raid.absent.length+")",absences?"switched":"quiet")}</div>
+    ${all?`<select id="rosterSort" aria-label="Sort roster">${option("name","Sort by name",rosterSort)}${option("class","Sort by class",rosterSort)}</select>`:
+      btn("absences","user-round-x","Unavailable ("+raid.absent.length+")",absences?"switched":"quiet")}</div>
     <div class="actions"><div class="search">${icon("search",16)}<input type="search" id="query" placeholder="Search players …" aria-label="Search players" value="${esc(query)}"></div>
     <select id="filter" aria-label="Filter by role">${option("","All roles",filter)}${roleOptions(filter)}</select>
     ${all?btn("attendance","clipboard-list","Sign-ups","plain"):""}${btn("add","user-plus","Add player",all?"primary":"plain","Add player")}</div></div>
@@ -230,9 +233,10 @@ function roster(all){
 }
 function renderList(){
   const all=view==="players";
+  const byClass=all&&rosterSort==="class";
   const list=db.players.filter(p=>(!p.guest||raid.helper?.states[p.id]==="Signed up"||taken(p.id))&&(all||(absences?away(p.id):onBench(db,p.id))) &&
     (!filter||(all?p.role:roleOf(p))===filter||p.alt===filter) && [p.name,nameOf(p.id),classes[clsOf(p)],p.spec,p.offSpec].join(" ").toLowerCase().includes(query.trim().toLowerCase()))
-    .sort((a,b)=>a.name.localeCompare(b.name,"en"));
+    .sort((a,b)=>(byClass?classes[a.cls].localeCompare(classes[b.cls],"en"):0)||a.name.localeCompare(b.name,"en"));
   $("#list").innerHTML=list.map(p=>card(p,-1,all)).join("")||`<p>${query||filter?"No matches.":absences?"No absences.":"No players available on the bench."}</p>`;
 }
 function specFields(p) {
@@ -631,6 +635,11 @@ $("#file").onchange=async e=>{
 document.addEventListener("input",e=>{
   if(e.target.id==="query"){query=e.target.value;renderList()}
   if(e.target.id==="filter"){filter=e.target.value;renderList()}
+  if(e.target.id==="rosterSort"){
+    rosterSort=e.target.value;
+    try{localStorage.setItem(key+":rosterSort",rosterSort)}catch{}
+    renderList();
+  }
 });
 document.addEventListener("keydown",e=>{
   if(e.key==="Escape"&&picked&&!dialog.open)resetPick();
