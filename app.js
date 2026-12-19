@@ -220,10 +220,32 @@ function card(p,i=-1,all=false) {
     ${avatar(p)}<span class="identity"><b>${esc(p.name)}</b><small>${esc(info)}</small></span>
     ${all?`<small>${classes[p.cls]}</small>`:""}${roleIcon(all?p.role:roleOf(p))}${readonly?"":icon(all?"pencil":away(p.id)?"user-round-check":"grip-vertical",16)}</button>`
 }
+// A named character with a different class gets a roster card, but still shares
+// the player's ID for eligibility, assignments and the weekly bench.
+function rosterCharacters(){
+  const players=db.players.filter(p=>!p.guest||raid.helper?.states[p.id]==="Signed up"||taken(p.id));
+  const names=new Set(db.players.map(p=>normalizeName(p.name)));
+  const linked=[];
+  for(const [index,r] of db.raids.entries()){
+    for(const [id,name] of Object.entries(r.aliases||{})){
+      const owner=players.find(p=>p.id===+id);
+      if(!owner||playerClass(r,owner)===owner.cls||names.has(normalizeName(name)))continue;
+      names.add(normalizeName(name));
+      linked.push({id:owner.id,name,cls:playerClass(r,owner),role:playerRole(r,owner),owner:owner.name,source:index});
+    }
+  }
+  return [...players.map(p=>({...p,owner:undefined,source:undefined})),...linked];
+}
+function rosterCard(p){
+  if(p.source===undefined||!p.owner)return card(p,-1,true);
+  return `<button type="button" class="player c${p.cls}" data-a="linked:${p.id}:${p.source}">
+    ${avatar(p)}<span class="identity"><b>${esc(p.name)}</b><small>Linked to ${esc(p.owner)}</small></span>
+    <small>${classes[p.cls]}</small>${roleIcon(p.role)}${icon("link-2",16)}</button>`;
+}
 function roster(all){
   const n=db.players.filter(p=>onBench(db,p.id)).length;
   return `<section class="roster ${all?'all':''}" ${all?"":'data-seat="-1"'}><div class="bar">
-    <div class="heading"><h2>${all?"Roster":"Bench"}</h2><span class="badge">${all?db.players.filter(p=>!p.guest||raid.helper?.states[p.id]==="Signed up"||taken(p.id)).length:n}</span>
+    <div class="heading"><h2>${all?"Roster":"Bench"}</h2><span class="badge">${all?rosterCharacters().length:n}</span>
     ${all?`<select id="rosterSort" aria-label="Sort roster">${option("name","Sort by name",rosterSort)}${option("class","Sort by class",rosterSort)}</select>`:
       btn("absences","user-round-x","Unavailable ("+raid.absent.length+")",absences?"switched":"quiet")}</div>
     <div class="actions"><div class="search">${icon("search",16)}<input type="search" id="query" placeholder="Search players …" aria-label="Search players" value="${esc(query)}"></div>
@@ -234,11 +256,13 @@ function roster(all){
 function renderList(){
   const all=view==="players";
   const byClass=all&&rosterSort==="class";
-  const list=db.players.filter(p=>(!p.guest||raid.helper?.states[p.id]==="Signed up"||taken(p.id))&&(all||(absences?away(p.id):onBench(db,p.id))) &&
-    (!filter||(all?p.role:roleOf(p))===filter||p.alt===filter) && [p.name,nameOf(p.id),classes[clsOf(p)],p.spec,p.offSpec].join(" ").toLowerCase().includes(query.trim().toLowerCase()))
+  const candidates=all?rosterCharacters():db.players.filter(p=>(!p.guest||raid.helper?.states[p.id]==="Signed up"||taken(p.id))&&(absences?away(p.id):onBench(db,p.id)));
+  const list=candidates.filter(p=>(!filter||(all?p.role:roleOf(p))===filter||p.alt===filter) &&
+    [p.name,nameOf(p.id),p.owner,classes[all?p.cls:clsOf(p)],p.spec,p.offSpec].join(" ").toLowerCase().includes(query.trim().toLowerCase()))
     .sort((a,b)=>(byClass?classes[a.cls].localeCompare(classes[b.cls],"en"):0)||a.name.localeCompare(b.name,"en"));
   const container=$("#list");
   container.classList.toggle("byClass",byClass&&list.length>0);
+  container.classList.toggle("byName",all&&!byClass&&list.length>0);
   if(byClass&&list.length){
     const groups=new Map();
     for(const p of list){
@@ -248,11 +272,11 @@ function renderList(){
     container.innerHTML=[...groups].map(([cls,players])=>`
       <section class="rosterClass c${cls}">
         <h3>${classes[cls]} <small>${players.length}</small></h3>
-        ${players.map(p=>card(p,-1,true)).join("")}
+        ${players.map(rosterCard).join("")}
       </section>`).join("");
     return;
   }
-  container.innerHTML=list.map(p=>card(p,-1,all)).join("")||`<p>${query||filter?"No matches.":absences?"No absences.":"No players available on the bench."}</p>`;
+  container.innerHTML=list.map(p=>all?rosterCard(p):card(p)).join("")||`<p>${query||filter?"No matches.":absences?"No absences.":"No players available on the bench."}</p>`;
 }
 function specFields(p) {
   const selected=usesOffSpec(raid,p)?"off":roleOf(p)===p.role&&clsOf(p)===p.cls?"main":"custom";
@@ -585,6 +609,7 @@ document.addEventListener("click",async e=>{
     case "singleView":case "issues":case "day":
       dialog.close();overview=false;
       if(a==="issues")view="tasks";
+      if(a==="singleView")view="plan";
       db.active=id;query=filter="";absences=false;save();render();break;
     case "undo":restore(undo,redo);break;
     case "redo":restore(redo,undo);break;
@@ -602,6 +627,14 @@ document.addEventListener("click",async e=>{
     case "bench":bench(id);break;
     case "out":change(()=>place(raid,id,-1),otherRaid(db,id)?"Removed from this raid":"Moved to bench");break;
     case "away":change(()=>toggleAbsent(raid,id),away(id)?"Marked available":"Marked absent for this raid");break;
+    case "linked":{
+      const r=db.raids[+num],p=pById(id);
+      modal(r.aliases[id],`<p>${classes[playerClass(r,p)]} · ${playerRole(r,p)}</p>
+        <p>Linked to ${esc(p.name)}. Both characters share one raid spot per week and raid size.</p>
+        ${btn("person:"+id,"pencil","Edit "+esc(p.name),"plain")}
+        ${btn("singleView:"+num,"calendar-days","Open "+esc(raidLabel(r)),"plain")}`);
+      break;
+    }
     case "person":editPlayer(id);break;
     case "add":editPlayer(0);break;
     case "deletePlayer":confirmAction("Remove from roster?",nameOf(id)+" will be removed from all raids and assignments.","Remove",()=>change(()=>{

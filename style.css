@@ -110,14 +110,15 @@ select{color:var(--soft)}
 #list .avatar{width:30px;height:30px}
 #list p{grid-column:1/-1}
 .all #list{grid-template-columns:repeat(3,minmax(0,1fr))}
-.all #list.byClass{display:block;column-count:3;column-gap:18px}
+.all #list:is(.byClass,.byName){display:block;column-count:3;column-gap:18px}
+.all #list.byName .player{display:flex;break-inside:avoid;margin-bottom:8px}
 .rosterClass{break-inside:avoid;display:grid;grid-template-columns:minmax(0,1fr);gap:6px;padding-bottom:16px}
 .rosterClass h3{display:flex;align-items:center;gap:8px;margin:0 0 2px;color:var(--class);font-size:14px}
 .rosterClass h3 small{font-variant-numeric:tabular-nums}
 .rosterClass h3::after{content:"";flex:1;height:1px;background:var(--line)}
 .all #list.byClass .player>small{display:none}
-@media(max-width:1220px){.all #list.byClass{column-count:2}}
-@media(max-width:600px){.all #list.byClass{column-count:1}}
+@media(max-width:1220px){.all #list:is(.byClass,.byName){column-count:2}}
+@media(max-width:600px){.all #list:is(.byClass,.byName){column-count:1}}
 .all .player>small{font-size:12px}
 .absent .avatar{filter:grayscale(1)}
 .dragging{opacity:.36}
