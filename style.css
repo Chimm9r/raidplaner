@@ -27,6 +27,11 @@ nav button.active{border-color:var(--gold);color:var(--gold)}
 .tools{margin-left:auto;gap:14px}
 .saved{color:var(--hint);font-size:12px;gap:6px}
 .saved svg{color:#81bd9e}
+.roster.access{display:grid;justify-items:center;gap:12px;max-width:470px;margin:9vh auto;padding:32px;text-align:center}
+.access h2{font-family:Cinzel,serif;color:var(--gold)}
+.saved.warn svg{color:inherit}
+@media(max-width:900px){.tools .saved.warn{display:flex;position:fixed;bottom:10px;left:10px;z-index:10;background:var(--panel);padding:8px}}
+dialog:has(#preview) footer{position:sticky;bottom:0;background:var(--panel);padding:10px 0}
 .quiet,.square{color:var(--hint)}
 .quiet:disabled{opacity:.36}
 .square{width:37px;padding:0;flex:none}

@@ -1,0 +1,9 @@
+{
+  "name":"raidforge-plan",
+  "main":"worker.mjs",
+  "compatibility_date":"2026-03-01",
+  "workers_dev":true,
+  "preview_urls":false,
+  "durable_objects":{"bindings":[{"name":"GUILD","class_name":"GuildPlan"}]},
+  "migrations":[{"tag":"v1","new_sqlite_classes":["GuildPlan"]}]
+}

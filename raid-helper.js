@@ -18,7 +18,7 @@ function eventNumber(input){
 const normalizeName=s=>s.normalize("NFKC").trim().toLowerCase().replace(/\s+/g," ");
 function parseEvent(payload){
   const list=payload?.signUps??payload?.signups;
-  if(!Array.isArray(list)||!list.length||list.length>250)throw Error("Expected an event with 1–250 sign-ups.");
+  if(!Array.isArray(list)||list.length>250)throw Error("Expected an event with up to 250 sign-ups.");
   const text=s=>typeof s==="string"?s.trim().slice(0,100):"";
   const rows=list.map(entry=>{
     const name=text(entry?.name);
@@ -39,8 +39,14 @@ function parseEvent(payload){
     return {name,job,role,cls:cls===9?-1:cls,spec,state};
   });
   const start=new Date(Number(payload.startTime)*1000);
-  const date=payload.startTime&&Number.isFinite(start.getTime())?start.toLocaleString("en-GB",{dateStyle:"medium",timeStyle:"short"}):"";
-  return {title:text(payload.title)||"Raid-Helper event",date,rows};
+  const berlin={timeZone:"Europe/Berlin"};
+  const valid=Number(payload.startTime)>0&&Number.isFinite(start.getTime());
+  const day=valid?start.toLocaleDateString("sv-SE",berlin):"";
+  const time=d=>d.toLocaleTimeString("en-GB",{...berlin,hour:"2-digit",minute:"2-digit"});
+  const end=new Date(Number(payload.endTime)*1000);
+  const date=valid?start.toLocaleString("en-GB",{...berlin,dateStyle:"medium",timeStyle:"short"}):"";
+  return {title:text(payload.title)||"Raid-Helper event",date,day,start:valid?time(start):"",
+    end:valid&&end>start?time(end):"",rows};
 }
 function matchSignups(data,target,event){
   const names=new Map();
@@ -99,6 +105,15 @@ function signUpPlan(original,target,eventId,rows,{strict,rolesFromEvent,guests=f
     if(rolesFromEvent){
       if(row.role)r.roles[id]=row.role;
       if(row.cls>=0){r.classOverrides??={};r.classOverrides[id]=row.cls}
+      if(row.spec&&playerClass(r,p)===p.cls){
+        const spec=normalizeName(row.spec);
+        if(p.alt&&spec===normalizeName(p.offSpec||"")&&(!row.role||row.role===p.alt)){
+          r.specs??={};r.specs[id]="off";r.roles[id]=p.alt;
+        }else if(spec===normalizeName(p.spec||"")||row.role){
+          if(r.specs)delete r.specs[id];
+          if(!row.role)r.roles[id]=p.role;
+        }
+      }
     }
     if(!hasPlayer(r,id)&&otherRaid({...data,active:target},id))blocked.push(p.name);
   }
@@ -148,6 +163,36 @@ async function readRaidHelper(raw){
     throw err;
   }finally{clearTimeout(timeout)}
 }
+function createRaid(){
+  modal("Create raid",`
+    ${field("Raid-Helper link or event ID",'<input name="event" required maxlength="300" placeholder="https://raid-helper.xyz/event/…">')}
+    <p id="createError" class="warn" role="alert" hidden></p>
+    <div class="stack"><small>Or start without a link</small>
+    ${btn("blank","plus","Empty groups","plain")}${btn("copy","copy",esc(raid.name)+" (copy)","plain")}</div>`,"Preview event",async f=>{
+      const error=form.querySelector("#createError");
+      const submit=form.querySelector("footer .primary");
+      const id=eventNumber(f.event);
+      error.hidden=false;
+      if(!id){error.textContent="Enter a Raid-Helper event link or ID.";return}
+      const index=db.raids.findIndex(r=>r.eventId===id);
+      if(index>=0){
+        error.innerHTML=`Already in your plan. ${btn("day:"+index,"calendar-days","Open "+esc(db.raids[index].name),"plain")}`;
+        return;
+      }
+      if(db.raids.length>=100){error.textContent="This plan already contains 100 raids.";return}
+      error.hidden=true;
+      submit.disabled=true;submit.textContent="Loading…";form.elements.event.readOnly=true;
+      try{
+        const event=await readRaidHelper(id);
+        if(dialog.open&&form.isConnected)raidForm("event",event);
+      }catch(err){
+        error.hidden=false;error.textContent=err.message;
+        form.elements.event.readOnly=false;submit.disabled=false;submit.textContent="Preview event";
+      }
+    });
+  const form=dialog.querySelector("form");
+  form.elements.event.oninput=()=>{form.querySelector("#createError").hidden=true};
+}
 function openHelper(target=db.active,source=""){
   const choices=raidsOfSize(db);
   const eventLink=i=>db.raids[i].eventId?"https://raid-helper.xyz/event/"+db.raids[i].eventId:"";
@@ -160,6 +205,7 @@ function openHelper(target=db.active,source=""){
       submit.disabled=true;submit.textContent="Loading…";
       try{
         const event=await readRaidHelper(f.source);
+        if(!event.rows.length)throw Error("No sign-ups yet. Your lineup is unchanged.");
         if(dialog.open&&form.isConnected)reviewHelper(+f.destination,event,f.source);
       }catch(err){
         if(!form.isConnected)return;
@@ -201,7 +247,7 @@ function reviewHelper(target,event,source){
     </div>
     <div id="rhSummary" aria-live="polite"></div>
     <div class="rhRows">${preview}</div>
-    <small>Only signed-up players are eligible among imported entries. Other responses free their slots. Skipped names are ignored. Updates are saved in this browser.</small>
+    <small>Only signed-up players are eligible among imported entries. Other responses free their slots. Skipped names are ignored. Applying updates changes the shared plan.</small>
     ${btn("rhBack","undo-2","Change event","quiet")}`,"Apply sign-ups",()=>{
       if(!plan?.matched||plan.conflicts.length)return;
       failedEvents.delete(event.eventId);
@@ -232,14 +278,19 @@ function reviewHelper(target,event,source){
   };
   dialog.scrollTop=0;refresh();
 }
-// Only these event references are published. Response data stays in the browser.
-const raidCalendar=[
-  ["2026-12-23","Wednesday","1583554301673087078","23–28 Dec"],
-  ["2026-12-28","Monday","1583554332224131204","23–28 Dec"],
-  ["2026-12-30","Wednesday","1583554902632824834","30 Dec – 4 Jan"],
-  ["2027-01-04","Monday","1583554954839335016","30 Dec – 4 Jan"]
-];
+let raidCalendar=[];
 const loadingEvents=new Set(), failedEvents=new Map();
+// The guild's reset runs Wednesday through Tuesday. Keep existing calendar labels.
+function raidWeek(date){
+  const start=new Date(date);
+  start.setUTCDate(start.getUTCDate()-(start.getUTCDay()+4)%7);
+  const key=start.toISOString().slice(0,10);
+  const published=raidCalendar.find(row=>row[0]===key);
+  if(published)return published[3];
+  const end=new Date(start);end.setUTCDate(end.getUTCDate()+6);
+  const format=(d,year)=>d.toLocaleDateString("en-GB",{day:"numeric",month:"short",year,timeZone:"UTC"});
+  return format(start)+" – "+format(end,"numeric");
+}
 function installCalendar(data){
   const priest=data.players.find(p=>normalizeName(p.name)==="suqerella");
   if(priest?.cls===9)priest.cls=4;
@@ -256,7 +307,9 @@ function installCalendar(data){
 function weekPicker(){
   const weeks=new Map();
   for(const [i,r] of db.raids.entries()){
-    if(r.slots.length===raid.slots.length&&!weeks.has(r.week||""))weeks.set(r.week||"",i);
+    if(r.slots.length!==raid.slots.length)continue;
+    const key=r.week||"";
+    if(!weeks.has(key)||(r.date||"9999")<(db.raids[weeks.get(key)].date||"9999"))weeks.set(key,i);
   }
   if(weeks.size<2)return "";
   const ordered=[...weeks].sort((a,b)=>(db.raids[a[1]].date||"9999").localeCompare(db.raids[b[1]].date||"9999"));
@@ -320,14 +373,16 @@ async function loadSignups(){
     finally{loadingEvents.delete(id)}
   }));
   if(readonly)return;
+  let changed=false;
   for(const event of results){
     if(!event)continue;
     const i=db.raids.findIndex(r=>r.eventId===event.eventId&&!r.helper&&!r.slots.some(Boolean));
     if(i===-1)continue;
-    try{db=validate(firstEventPlan(db,i,event))}
+    try{db=validate(firstEventPlan(db,i,event));changed=true}
     catch(err){failedEvents.set(event.eventId,err.message)}
   }
-  save();render();
+  if(changed)save(true);
+  render();
 }
 
 

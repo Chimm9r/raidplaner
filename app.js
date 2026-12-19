@@ -9,7 +9,7 @@ const field=(label,content)=>`<label>${label}${content}</label>`;
 const input=(name,value="",attrs="")=>`<input name="${name}" value="${esc(value)}" maxlength="80" ${attrs}>`;
 const roleIcon=r=>`<span class="role r${roles.indexOf(r)}" title="${r}" aria-label="${r}">${icon(["shield","cross","swords"][roles.indexOf(r)],17)}</span>`;
 const roleOptions=r=>roles.map(s=>option(s,s,r)).join("");
-let db,raid,view="plan",readonly=false,query="",filter="",absences=false,saveError=false;
+let db,raid,view="plan",readonly=true,query="",filter="",absences=false,saveError=false;
 let undo=[],redo=[],dragId=0,timer;
 let overview=true, picked=null, dragSource=null;
 const pById=id=>db.players.find(p=>p.id===id);
@@ -22,8 +22,13 @@ function toast(msg) {
   const box=$("#toast");(dialog.open?dialog:document.body).append(box);box.textContent=msg;box.classList.add("shown");
   clearTimeout(timer);timer=setTimeout(()=>box.classList.remove("shown"),3400);
 }
-function save(){
+function save(changed=false){
   if(readonly) return;
+  if(hosted){
+    try{sessionStorage.setItem(key+":view",String(db.active))}catch{}
+    if(changed)sharedChange();
+    return;
+  }
   try {localStorage.setItem(key,JSON.stringify(db));saveError=false}
   catch {saveError=true;toast("Could not save. Download a backup.")}
 }
@@ -33,11 +38,11 @@ function change(fn,message){
   fn();
   try {validate(db)} catch {db=before;raid=db.raids[db.active];toast("Invalid change. Check your entries.");return}
   undo.push(before);if(undo.length>60)undo.shift();redo=[];
-  dialog.close();save();render();if(message&&!saveError)toast(message);
+  dialog.close();save(true);render();if(message&&!saveError)toast(message);
 }
 function restore(from,to){
   if(!from.length || readonly)return;
-  to.push(db);db=from.pop();save();render();
+  to.push(db);db=from.pop();save(true);render();
 }
 function modal(title,body,submit="",callback=null){
   document.body.append($("#toast"));dialog.innerHTML=`<form><div class="line"><h2 id="modalHeading">${esc(title)}</h2>${btn("close","x","","quiet","Close")}</div>
@@ -60,8 +65,8 @@ function raidPicker(){
   const sizes=[...new Set(db.raids.map(r=>r.slots.length))];
   const sizeButtons=sizes.map(n=>btn("size:"+n,"",n+"-man",n===size?"current":"")).join("");
   const all=view==="plan"&&raidsOfSize(db).length>1?btn("overview","layout-grid","All raids",multi()?"selected":""):"";
-  const dates=db.raids.map((r,i)=>samePool(raid,r)?
-    btn("day:"+i,i===db.active&&!multi()?"calendar-days":"",esc(raidLabel(r)),i===db.active&&!multi()?"selected":""):"").join("");
+  const dates=raidsOfSize(db).map(({r,i})=>
+    btn("day:"+i,i===db.active&&!multi()?"calendar-days":"",esc(raidLabel(r)),i===db.active&&!multi()?"selected":"")).join("");
   return `<div class="days">
     ${readonly?`<strong>${size}-man · ${esc(raid.name)} · Read only</strong>`:
       `<div class="sizes">${sizeButtons}</div>${weekPicker()}${all}${dates}${btn("new","plus","","","Create or copy a raid")}`}
@@ -77,8 +82,8 @@ function render(){
     <header><div class="wrap top">
       <div class="brand"><img src="assets/crest.svg" alt="">Raidforge</div>
       <nav>${nav.filter(([id])=>!readonly||id!=="players").map(([id,ic,title])=>btn("nav:"+id,ic,title+(id==="tasks"&&pending?`<b class="alertCount">${pending}</b>`:""),view===id?"active":"")).join("")}</nav>
-      <div class="tools">${readonly?btn("own","arrow-right","My plan","plain"):`
-        <span class="saved ${saveError?"warn":""}">${icon(saveError?"triangle-alert":"check-check",16)} ${saveError?"Not saved":"Saved locally"}</span>
+      <div class="tools">${readonly?"":`
+        <span class="saved ${saveError?"warn":""}" role="status">${statusBadge()}</span>
         ${btn("settings","settings","","quiet","Data & settings")}`}
         ${btn("share","share-2","Share","primary")}</div>
     </div></header>
@@ -106,9 +111,9 @@ function overviewCard(r,i,slot,id){
   const cls=pool?p.cls:playerClass(r,p),role=pool?p.role:playerRole(r,p);
   const name=pool?p.name:r.aliases?.[id]||p.name;
   return `<button type="button" class="player c${cls}" data-a="spot" draggable="true" data-id="${id}" ${attrs}
-    title="${esc(name)} · ${classes[cls]} · ${role}" aria-pressed="false">
+    title="${esc([name,classes[cls],role,pool?p.spec:specLabel(r,p)].filter(Boolean).join(" · "))}" aria-pressed="false">
     ${avatar({cls})}<span class="identity"><b>${esc(name)}</b></span>
-    ${roleIcon(role)}${icon("grip-vertical",15)}</button>`;
+    ${!pool&&usesOffSpec(r,p)?'<small class="warn">Off</small>':""}${roleIcon(role)}${icon("grip-vertical",15)}</button>`;
 }
 function overviewColumn(r,i,n){
   const ids=r.slots.filter(Boolean);
@@ -200,15 +205,18 @@ function avatar(p) {
   return `<span class="avatar" style="background-position:${(p.cls%3)*50}% ${Math.floor(p.cls/3)*50}%">${p.cls===9?icon('circle-help',22):''}</span>`
 }
 function card(p,i=-1,all=false) {
+  const spec=p?specLabel(raid,p):"";
   if(p&&!all)p={...p,cls:clsOf(p),name:nameOf(p.id)};
   if(!p) return btn("seat:"+i,"plus","Open slot","empty","Assign player",readonly?"disabled":`data-seat="${i}"`);
-  const info=all?(taken(p.id)?"Group "+(1+Math.floor(raid.slots.indexOf(p.id)/5)):away(p.id)?raid.helper?.states[p.id]||"Absent":otherRaid(db,p.id)?raidLabel(otherRaid(db,p.id)):"Bench"):away(p.id)?raid.helper?.states[p.id]||"Absent":classes[p.cls];
+  const status=taken(p.id)?"Group "+(1+Math.floor(raid.slots.indexOf(p.id)/5)):otherRaid(db,p.id)?"In another raid":"Bench";
+  const specs=[p.spec||p.alt?"Main · "+(p.spec||p.role):"",p.alt?"Off · "+(p.offSpec||p.alt):""].filter(Boolean).join(" / ");
+  const info=all&&specs?specs:away(p.id)?raid.helper?.states[p.id]||"Absent":all?status:spec||classes[p.cls];
   const a=all?"person:"+p.id:i===-1?"bench:"+p.id:"seat:"+i;
   return `<button type="button" class="player c${p.cls} ${away(p.id)?"absent":""}" data-a="${a}" ${readonly?"disabled":""}
     ${!readonly&&!all&&!away(p.id)?`draggable="true" data-id="${p.id}"`:""} ${i>=0?`data-seat="${i}"`:""}
-    title="${esc(p.name)} · ${classes[p.cls]} · ${roleOf(p)}${p.alt?" · Off role "+p.alt:""}">
+    title="${esc([p.name,classes[p.cls],all?p.role:roleOf(p),specs,all?status:""].filter(Boolean).join(" · "))}">
     ${avatar(p)}<span class="identity"><b>${esc(p.name)}</b><small>${esc(info)}</small></span>
-    ${all?`<small>${classes[p.cls]}</small>`:""}${roleIcon(roleOf(p))}${readonly?"":icon(all?"pencil":away(p.id)?"user-round-check":"grip-vertical",16)}</button>`
+    ${all?`<small>${classes[p.cls]}</small>`:""}${roleIcon(all?p.role:roleOf(p))}${readonly?"":icon(all?"pencil":away(p.id)?"user-round-check":"grip-vertical",16)}</button>`
 }
 function roster(all){
   const n=db.players.filter(p=>onBench(db,p.id)).length;
@@ -223,19 +231,37 @@ function roster(all){
 function renderList(){
   const all=view==="players";
   const list=db.players.filter(p=>(!p.guest||raid.helper?.states[p.id]==="Signed up"||taken(p.id))&&(all||(absences?away(p.id):onBench(db,p.id))) &&
-    (!filter||roleOf(p)===filter||p.alt===filter) && (p.name+" "+nameOf(p.id)+" "+classes[clsOf(p)]).toLowerCase().includes(query.trim().toLowerCase()))
+    (!filter||(all?p.role:roleOf(p))===filter||p.alt===filter) && [p.name,nameOf(p.id),classes[clsOf(p)],p.spec,p.offSpec].join(" ").toLowerCase().includes(query.trim().toLowerCase()))
     .sort((a,b)=>a.name.localeCompare(b.name,"en"));
   $("#list").innerHTML=list.map(p=>card(p,-1,all)).join("")||`<p>${query||filter?"No matches.":absences?"No absences.":"No players available on the bench."}</p>`;
 }
 function specFields(p) {
-  return `${raid.aliases?.[p.id]?field("Raid name for "+esc(p.name),input("alias",nameOf(p.id))):""}<div class="row">${field("Raid role",`<select name="role">${roleOptions(roleOf(p))}</select>`)}
+  const selected=usesOffSpec(raid,p)?"off":roleOf(p)===p.role&&clsOf(p)===p.cls?"main":"custom";
+  const choice=p.alt||p.spec?field("Spec for this raid",`<select name="raidSpec" data-player="${p.id}">
+    ${option("main",["Main spec",p.spec,p.role].filter(Boolean).join(" · "),selected)}
+    ${p.alt?option("off",["Off spec",p.offSpec,p.alt].filter(Boolean).join(" · "),selected):""}
+    ${option("custom","Custom role / class",selected)}</select>`):"";
+  return `${choice}${raid.aliases?.[p.id]?field("Raid name for "+esc(p.name),input("alias",nameOf(p.id))):""}<div class="row">${field("Raid role",`<select name="role">${roleOptions(roleOf(p))}</select>`)}
     ${field("Raid class",`<select name="cls">${classes.map((s,i)=>option(i,s,clsOf(p))).join("")}</select>`)}</div>`;
 }
+dialog.addEventListener("change",e=>{
+  const fields=e.target.form?.elements,sel=fields?.raidSpec;
+  if(!sel)return;
+  const p=pById(+sel.dataset.player);
+  if(e.target===sel&&sel.value!=="custom"){
+    fields.role.value=sel.value==="off"?p.alt:p.role;
+    fields.cls.value=p.cls;
+  }else if(e.target===fields.role||e.target===fields.cls){
+    sel.value=+fields.cls.value!==p.cls?"custom":fields.role.value===p.role?"main":fields.role.value===p.alt?"off":"custom";
+  }
+});
 function applySpec(p,f) {
   if(f.alias!==undefined){if(f.alias.trim()&&f.alias.trim()!==p.name)raid.aliases[p.id]=f.alias.trim();else delete raid.aliases[p.id]}
   raid.classOverrides??={};
   if(+f.cls===p.cls)delete raid.classOverrides[p.id];else raid.classOverrides[p.id]=+f.cls;
-  if(f.role===p.role)delete raid.roles[p.id];else raid.roles[p.id]=f.role;
+  if(f.role===p.role&&!raid.helper)delete raid.roles[p.id];else raid.roles[p.id]=f.role;
+  if(f.raidSpec==="off"){raid.specs??={};raid.specs[p.id]="off"}
+  else if(raid.specs)delete raid.specs[p.id];
 }
 function seat(i) {
   const id=raid.slots[i], p=pById(id);
@@ -275,38 +301,79 @@ function bench(id){
       applySpec(p,f);place(raid,id,+f.slot);
     }));
 }
+const classSpecs=[
+  ["Arms","Fury","Protection"],["Holy","Protection","Retribution"],
+  ["Beast Mastery","Marksmanship","Survival"],["Assassination","Combat","Subtlety"],
+  ["Discipline","Holy","Shadow"],["Elemental","Enhancement","Restoration"],
+  ["Arcane","Fire","Frost"],["Affliction","Demonology","Destruction"],
+  ["Balance","Feral","Guardian","Restoration"],[]
+];
 function editPlayer(id){
   const p=pById(id)||{name:"",cls:9,role:"DPS",alt:""};
   modal(id?"Edit player":"Add player",`
     ${field("Character name",input("name",p.name,"required"))}
     ${field("Class",`<select name="cls">${classes.map((s,i)=>option(i,s,p.cls)).join("")}</select>`)}
-    <div class="row">${field("Main role",`<select name="role">${roleOptions(p.role)}</select>`)}
+    <datalist id="specList"></datalist>
+    <div class="row">${field("Main spec",input("spec",p.spec||"",'list="specList" placeholder="Choose or type"'))}
+    ${field("Main role",`<select name="role">${roleOptions(p.role)}</select>`)}</div>
+    <div class="row">${field("Off spec",input("offSpec",p.offSpec||"",'list="specList" placeholder="Optional"'))}
     ${field("Off role",`<select name="alt"><option value="">None</option>${roleOptions(p.alt)}</select>`)}</div>
     ${id?`<div class="row">${btn("away:"+id,away(id)?"user-round-check":"user-round-x",away(id)?"Mark available":"Mark absent","plain")}${btn("deletePlayer:"+id,"trash-2","Remove","danger")}</div><p>Availability only applies to ${esc(raid.name)}.</p>`:""}`,"Save",f=>{
       const name=f.name.trim();
       if(!name||db.players.some(q=>q.id!==id&&q.name.toLowerCase()===name.toLowerCase()))return toast("Enter a unique name.");
+      const spec=f.spec.trim(),offSpec=f.offSpec.trim();
+      if(offSpec&&!f.alt)return toast("Choose a role for the off spec.");
+      if(offSpec&&spec.toLowerCase()===offSpec.toLowerCase()&&f.role===f.alt)return toast("Choose a different off spec or role.");
       change(()=>{
-        Object.assign(p,{name,cls:+f.cls,role:f.role,alt:f.alt===f.role?"":f.alt});
+        Object.assign(p,{name,cls:+f.cls,role:f.role,alt:f.alt,spec,offSpec});
+        if(!p.alt)for(const r of db.raids)if(r.specs)delete r.specs[p.id];
         if(!id){p.id=1+Math.max(0,...db.players.map(q=>q.id));db.players.push(p);query=filter="";absences=false}
       },"Roster saved");
     });
+  const fields=dialog.querySelector("form").elements;
+  const suggestions=()=>$("#specList").innerHTML=classSpecs[+fields.cls.value].map(s=>`<option value="${s}"></option>`).join("");
+  suggestions();fields.cls.onchange=suggestions;
+  for(const [name,role] of [["spec","role"],["offSpec","alt"]]){
+    fields[name].oninput=()=>{
+      const spec=fields[name].value.trim();
+      if(classSpecs[+fields.cls.value].includes(spec)){
+        fields[role].value=["Protection","Guardian"].includes(spec)?"Tank":["Holy","Restoration","Discipline"].includes(spec)?"Healer":"DPS";
+      }else if(spec&&!fields[role].value)fields[role].value=fields.role.value;
+    };
+  }
 }
-function raidForm(mode) {
-  const r=mode==="new"?emptyRaid():clone(raid);
+function raidForm(mode,event=null) {
+  const r=mode==="new"||event?emptyRaid():clone(raid);
+  if(event){
+    const size=Number(event.title.match(/\b(5|10|15|20|25|30|35|40)\s*(?:er|[- ]?man|players?|ppl)\b/i)?.[1])||raid.slots.length;
+    Object.assign(r,{name:event.title.slice(0,80),date:event.day,start:event.start,end:event.end,
+      eventId:event.eventId,slots:Array(size).fill(0)});
+  }
   if(mode==="new"){r.slots=Array(raid.slots.length).fill(0);if(raid.week)r.week=raid.week}
   if(mode==="copy"){r.name+=" (Copy)";r.date="";r.absent=[];delete r.helper;delete r.eventId}
-  modal(mode==="edit"?"Edit raid":mode==="new"?"New raid":"Copy raid",`
+  modal(event?"Raid-Helper event":mode==="edit"?"Edit raid":mode==="new"?"New raid":"Copy raid",`
+    ${event?`<p>${event.rows.filter(row=>row.state==="Signed up").length} sign-ups · Berlin time · Verify the raid size.</p>`:""}
     ${field("Raid name",input("name",r.name,"required"))}
-    <div class="row">${field("Date (optional)",input("date",r.date,'type="date"'))}
+    <div class="row">${field(event?"Date":"Date (optional)",input("date",r.date,event?'type="date" required':'type="date"'))}
     ${field("Raid size",`<select name="size">${[5,10,15,20,25,30,35,40].map(n=>option(n,n,r.slots.length)).join("")}</select>`)}</div>
     <div class="row">${field("Start",input("start",r.start,'type="time"'))}${field("End (optional)",input("end",r.end,'type="time"'))}</div>
     <label class="inline"><input name="afterMain" type="checkbox" ${r.afterMain?"checked":""}>Starts after the main raid</label>
     ${mode==="edit"?`<div class="row">${btn("copy","copy","Copy","plain")}${db.raids.length>1?btn("deleteRaid","trash-2","Delete","danger"):""}</div>`:""}
-    ${mode==="copy"?"<p>Groups and assignments are copied. Absences are reset.</p>":""}`,"Save",f=>{
+    ${mode==="copy"?"<p>Groups and assignments are copied. Absences are reset.</p>":""}`,event?"Create raid":"Save",f=>{
     if(!f.name.trim())return toast("Enter a raid name.");
     if(r.slots.slice(+f.size).some(Boolean)) return toast("Empty the extra groups first.");
+    if(f.date&&(mode!=="edit"||f.date!==r.date))r.week=raidWeek(f.date);
+    if(!f.date&&mode==="edit"&&r.date)delete r.week;
+    Object.assign(r,{name:f.name.trim(),date:f.date,start:f.afterMain?"":f.start,end:f.afterMain?"":f.end,afterMain:!!f.afterMain,slots:Array.from({length:+f.size},(_,i)=>r.slots[i]||0)});
+    if(event){
+      const next={...db,raids:[...db.raids,r],active:db.raids.length};
+      try{
+        const plan=validate(firstEventPlan(next,next.active,event));
+        change(()=>{db=plan;overview=true;view="plan";query=filter="";absences=false},"Raid created");
+      }catch(err){toast(err.message)}
+      return;
+    }
     change(()=>{
-      Object.assign(r,{name:f.name.trim(),date:f.date,start:f.afterMain?"":f.start,end:f.afterMain?"":f.end,afterMain:!!f.afterMain,slots:Array.from({length:+f.size},(_,i)=>r.slots[i]||0)});
       if(mode==="edit")db.raids[db.active]=r;else db.active=db.raids.push(r)-1;
       overview=false;
     });
@@ -344,20 +411,37 @@ function attendance(){
 }
 function autoFill(){
   const n=raid.slots.length,free=raid.slots.filter(id=>!id).length;
+  const templates=lineupTemplates(db);
+  const templateLabel=r=>r.name+" · "+(r.date?dateTime(r):"Original plan · "+dateTime(r));
   modal("Auto-fill",`<p>${free?free+" open slots. Assigned players keep their slots.":"This raid is full. Copy it or clear the groups to start a new lineup."}</p>
-  ${free?`<div class="row">${field("Tanks",input("tank",Math.ceil(n/10),'type="number" min="0" max="'+n+'" required'))}${field("Healers",input("heal",Math.ceil(n/5),'type="number" min="0" max="'+n+'" required'))}</div>
-  <div id="preview"></div><p>Prioritizes main roles and spreads shamans across groups. Skips absent players and anyone assigned to another raid of the same size.</p>`:`<div class="row">${btn("copy","copy","Copy raid","plain")}${btn("clear","rows-3","Clear groups","plain")}</div>`}`,free?"Apply lineup":"",()=>{if(proposal?.moves.length)change(()=>{db.raids[db.active]=proposal.result})});
+  ${free?`
+  ${templates.length?field("Lineup template",`<select name="template">${templates.map(({r,i})=>option(i,templateLabel(r),templates[0].i)).join("")}<option value="-1">None · Start fresh</option></select>`):""}
+  <label class="inline" hidden id="reserve"><input type="checkbox" name="reserve" checked><span></span></label>
+  <div class="row">${field("Tanks",input("tank",Math.ceil(n/10),'type="number" min="0" max="'+n+'" required'))}${field("Healers",input("heal",Math.ceil(n/5),'type="number" min="0" max="'+n+'" required'))}</div>
+  <div id="preview"></div><small>Main specs first. Current sign-ups and role choices take priority. Assignments stay with their raid.</small>`:`<div class="row">${btn("copy","copy","Copy raid","plain")}${btn("clear","rows-3","Clear groups","plain")}</div>`}`,free?"Apply lineup":"",()=>{if(proposal?.moves.length)change(()=>{db.raids[db.active]=proposal.result})});
   if(!free)return;
   let proposal;
   const form=dialog.querySelector("form");
-  function preview(){
+  function preview(e){
+    const source=db.raids[form.elements.template?.value]||null;
+    if(!e||e.target===form.elements.template){
+      const count=(role,fallback)=>source&&!source.slots.includes(0)?
+        source.slots.filter(id=>playerRole(source,pById(id))===role).length:fallback;
+      form.elements.tank.value=count("Tank",Math.ceil(n/10));
+      form.elements.heal.value=count("Healer",Math.ceil(n/5));
+    }
     const t=+form.elements.tank.value,h=+form.elements.heal.value;
-    const {moves,counts,result}=fill(db,t,h);
+    const reserved=returningElsewhere(db,source);
+    $("#reserve").hidden=!reserved.size;
+    $("#reserve span").textContent="Keep free for their other raid ("+[...reserved].map(nameOf).join(", ")+")";
+    const {moves,counts,result}=fill(db,t,h,source,form.elements.reserve.checked?reserved:undefined);
+    const kept=moves.filter(m=>Math.floor(m.old/5)===Math.floor(m.i/5)).length;
     proposal={moves,result};
     const invalid=t+h>n||!moves.length;
     form.querySelector("footer .primary").disabled=invalid;
     $("#preview").innerHTML=t+h>n?"Too many roles for this raid.":`<p>${counts.Tank} Tanks · ${counts.Healer} Healers · ${counts.DPS} DPS</p>
-      ${moves.map(m=>`<div class="proposal">${roleIcon(m.role)} ${esc(nameOf(m.id))} <small>Group ${Math.floor(m.i/5)+1}</small></div>`).join("")}
+      ${source?`<small>${kept} returning to their group · ${moves.filter(m=>m.old===m.i).length} in the same slot</small>`:""}
+      ${moves.map(m=>`<div class="proposal">${roleIcon(m.role)} ${esc(nameOf(m.id))} ${usesOffSpec(result,pById(m.id))?'<span class="warn">Off spec</span>':""}<small>Group ${Math.floor(m.i/5)+1} · Slot ${m.i%5+1}</small></div>`).join("")}
       ${counts.Tank<t||counts.Healer<h||moves.length<free?'<p class="warn">Some role targets or slots could not be filled.</p>':""}`;
   }
   form.oninput=preview;preview();
@@ -452,9 +536,14 @@ async function copyText(s){
   try{await navigator.clipboard.writeText(s);dialog.close();toast("Copied to clipboard")}
   catch{modal("Select to copy",`<textarea readonly>${esc(s)}</textarea>`);dialog.querySelector("textarea").select()}
 }
+function previousPlan(){
+  try{const data=localStorage.getItem(key);return data?validate(JSON.parse(data)):null}catch{return null}
+}
 function settings(){
-  modal("Data & settings",`<p>Raids and your roster are saved in this browser. Download a backup before switching devices or URLs.</p>
+  modal("Data & settings",`<p>${hosted?"Everyone with the editor link can update this shared plan. Changes sync automatically. Use Share for a read-only snapshot.":"Local preview. Changes stay in this browser."}</p>
+    ${hosted?btn("invite","link-2","Copy editor link","primary"):""}
     <div class="stack">${btn("backup","download","Back up all raids and roster","plain")}${btn("import","upload","Import JSON","plain")}${btn("editRaid","pencil","Edit raid","plain")}
+    ${hosted&&previousPlan()?btn("previous","download","Download previous local plan","plain"):""}
     ${initial.players.length?btn("restoreGuild","refresh-cw","Load published guild plan","plain"):""}</div>
     <p>Drag players onto slots or the bench. Click a player to swap slots, mark them absent or change their role. Press Ctrl+Z to undo.</p>`);
 }
@@ -462,7 +551,7 @@ document.addEventListener("click",async e=>{
   const button=e.target.closest("[data-a]");
   if(!button||button.disabled)return;
   const [a,arg,num]=button.dataset.a.split(":"),id=+arg;
-  if(readonly&&!["own","nav","overview","share","discord","link","single","close"].includes(a))return;
+  if(readonly&&!["nav","overview","share","discord","link","single","close"].includes(a))return;
   switch(a){
     case "close":dialog.close();break;
     case "nav":if(arg==="tasks"&&multi())return pickRaidFor("issues");view=arg;query=filter="";absences=false;render();break;
@@ -481,7 +570,7 @@ document.addEventListener("click",async e=>{
     case "undo":restore(undo,redo);break;
     case "redo":restore(redo,undo);break;
     case "absences":absences=!absences;query=filter="";render();break;
-    case "new":modal("Create raid",`<div class="stack">${btn("blank","plus","Empty groups","plain")}${btn("copy","copy",esc(raid.name)+" (copy)","plain")}</div>`);break;
+    case "new":createRaid();break;
     case "attendance":attendance();break;
     case "manage":modal("Manage groups",`<div class="stack">${btn("attendance","clipboard-list","Paste sign-ups","plain")}${btn("editRaid","pencil","Edit raid and size","plain")}${btn("copy","copy","Copy raid","plain")}${btn("clear","rows-3","Clear all groups","plain")}</div>`);break;
     case "blank":raidForm("new");break;
@@ -499,6 +588,7 @@ document.addEventListener("click",async e=>{
     case "deletePlayer":confirmAction("Remove from roster?",nameOf(id)+" will be removed from all raids and assignments.","Remove",()=>change(()=>{
       db.players=db.players.filter(p=>p.id!==id);
       for(const r of db.raids){
+        if(r.specs)delete r.specs[id];
         r.slots=r.slots.map(n=>n===id?0:n);delete r.roles[id];if(r.classOverrides)delete r.classOverrides[id];if(r.aliases)delete r.aliases[id];if(r.helper){delete r.helper.states[id];r.helper.matches=r.helper.matches.filter(m=>m.id!==id)}r.absent=r.absent.filter(n=>n!==id);
         for(const t of assignments(r))for(const k of ["who","target","kick"])if(t[k]===id)t[k]=0;
       }
@@ -509,7 +599,7 @@ document.addEventListener("click",async e=>{
     case "settings":settings();break;
     case "restoreGuild":
       confirmAction("Load published guild plan?",
-        "Replace this browser’s plan with the published roster and all "+initial.raids.length+" raids? Back up local edits first.",
+        "Replace the entire plan for everyone with the original guild plan? Back up current edits first.",
         "Load guild plan",()=>change(()=>{
           db=installCalendar(clone(initial));overview=true;view="plan";query=filter="";absences=false;
         },"Published guild plan loaded"));break;
@@ -523,7 +613,8 @@ document.addEventListener("click",async e=>{
         await copyText(location.href.split("#")[0]+"#raid="+hash);
       }catch{toast("Link unavailable. Share the raid file instead.")}
       break;
-    case "own":location.hash="";location.reload();break;
+    case "invite":await copyText(location.origin+location.pathname+location.hash);break;
+    case "previous":if(previousPlan())download(previousPlan(),"Raidforge-Previous-Local");break;
     case "single":download(snapshot(db),"Raidforge-"+raidLabel(raid).replaceAll(":","-"));break;
     case "backup":download(db,"Raidforge-Backup");break;
     case "import":dialog.close();$("#file").click();break;
@@ -534,7 +625,7 @@ $("#file").onchange=async e=>{
   try{
     if(file.size>5000000)throw Error();
     const data=validate(JSON.parse(await file.text()));
-    confirmAction("Import data?",data.raids.length+" Raid(s), "+data.players.length+" players. Importing replaces your current data. Back it up first.","Replace",()=>change(()=>{db=installCalendar(data);overview=true;view="plan";query=filter="";absences=false},"Import complete"));
+    confirmAction("Import data?",data.raids.length+" raids, "+data.players.length+" players. Importing replaces the entire plan for everyone. Back it up first.","Replace",()=>change(()=>{db=installCalendar(data);overview=true;view="plan";query=filter="";absences=false},"Import complete"));
   }catch{toast("Invalid Raidforge file. Your data is unchanged.")}
 };
 document.addEventListener("input",e=>{
@@ -575,13 +666,21 @@ window.addEventListener("hashchange",()=>location.reload());
 async function start(){
   if(location.hash.startsWith("#raid=")){
     try{db=await decode(location.hash.slice(6));readonly=true;render();return}
-    catch{toast("Invalid or incomplete raid link. Opened your local plan.")}
+    catch{return locked("Invalid or incomplete raid link. Ask for a new snapshot.")}
   }
-  db=clone(initial);
-  try{
-    const saved=localStorage.getItem(key);if(saved)db=loadLocal(JSON.parse(saved),initial);
-  }catch{saveError=true;toast("Could not read local data.")}
-  installCalendar(db);render();
+  if(!location.hash)return locked("Open the full invitation link from your raid leader.");
+  try{await unlock()}catch{return locked("Invalid invitation. Open the full link from your raid leader.")}
+  if(hosted){
+    locked("Loading shared plan…");
+    try{await loadShared()}catch{return locked("Shared plan unavailable. Check your connection and reload.")}
+  }else{
+    db=clone(initial);
+    try{
+      const saved=localStorage.getItem(key);if(saved)db=loadLocal(JSON.parse(saved),initial);
+    }catch{saveError=true;toast("Could not read local data.")}
+    installCalendar(db);
+  }
+  readonly=false;render();
 }
 start();
 
