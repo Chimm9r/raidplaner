@@ -270,7 +270,7 @@ const initial = {
     {
       "id": 39,
       "name": "Suqerella",
-      "cls": 9,
+      "cls": 4,
       "role": "Healer",
       "alt": ""
     },

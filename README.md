@@ -1,6 +1,15 @@
 # Raidforge – For the Horde
 
-Open `index.html` in a modern browser. Raidforge runs locally or under a GitHub Pages subpath. No build, account or external service is required.
+Open `index.html` in a modern browser. Raidforge runs locally or under a GitHub Pages subpath. No build or Discord login is required. Fetching sign-ups requires an internet connection.
+
+## Raid-Helper
+
+The two dated 20-man weeks load their sign-ups from the [Raid-Helper event API](https://raid-helper.xyz/documentation/api) the first time you open them. The original lineups remain under **Original plan**. Each pair of raids shares its own bench. A player can sign up for both days but can occupy only one slot per week and raid size.
+
+- Drag a confirmed player from **Available** onto a slot, or tap both. **Auto-fill** uses only eligible players for that day. Unrecognized names appear as guests. Absent, tentative, queued and late players are excluded from automatic selection.
+- **Sync** fetches a preview. Review nickname matches, select one spec for duplicate names and check who would leave the lineup before applying. **Change event** accepts a Web View link, a Discord message link, an event ID or exported event JSON. Changing the link does not change the destination date. The **Raid-Helper** button on the original plan also supports importing an event.
+- **Assignments** on each raid opens that raid's own tasks, totems, boss assignments and notes. You can select confirmed players before assigning their group. Warnings remain until they have a slot.
+- Imported data and changes stay in your browser. The four event IDs are public. Individual read-only links exclude import metadata. Keep full backups private because they include sign-up names and mappings. No Discord credentials are needed and the app never writes to Discord.
 
 ## Plan a raid
 
@@ -21,7 +30,7 @@ The planner checks for absences and duplicate placements in both destination rai
 
 - Data lives in the current browser profile at the current address. Use one tab for planning. There is no live synchronization. Use Ctrl+Z and Ctrl+Y to undo or redo edits in the current session.
 - Use the settings button to back up all raids and players before changing devices, clearing site data or importing JSON. Importing replaces the local plan after confirmation.
-- This site loads the public guild roster and six raid lineups from `seed.js`. Names, assignments and raid notes in that file are public. Keep personal contact information and private backups out of the repository.
+- This site loads the public guild roster and six original raid lineups from `seed.js`. Names, assignments and raid notes in that file are public. Keep personal contact information and private backups out of the repository.
 - Place the files and `assets` directory at the branch root. Under **Settings → Pages → Deploy from a branch**, select the branch and **/(root)**. See [GitHub's publishing instructions](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site).
 - Existing local edits take precedence. Choose **Settings → Load published guild plan** to replace your local plan with the published version. Use **Share** for a read-only snapshot of a locally edited raid.
 

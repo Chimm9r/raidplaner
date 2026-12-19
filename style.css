@@ -264,5 +264,50 @@ body:has(.multiBoard) h1{font-size:clamp(28px,3vw,42px);margin:3px 0 11px}
   .multiBoard .groupLabel{height:24px}
   .multiBoard .player,.multiBoard .empty{height:clamp(32px,calc(10vh - 38px),38px)}
 }
+/* Raid-Helper sign-ups and per-raid shortcuts */
+.raidTools,.signups .line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.raidTools{justify-content:space-between;border-bottom:1px solid var(--line);padding:4px 0}
+.raidTools button,.signups button{font-size:12px;min-height:29px;padding:0 8px;gap:6px}
+.raidTools svg,.signups button svg{width:15px}
+.raidTools .quiet{color:#d8dce6}
+.signups{border-bottom:1px solid var(--line);background:#10141a;margin:0 -10px;padding:8px 10px 10px}
+.signups .line{justify-content:flex-start;font-size:13px;color:var(--accent)}
+.signups a{margin-left:auto;color:var(--hint);font-size:12px}
+.signupCards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;margin-top:8px}
+.signupCards .player{height:31px;min-height:30px;background:#202630;border:1px solid #ffffff0f;gap:6px;padding:0 6px}
+.signupCards .player:hover{background:#292f3a}
+.signupCards .identity b{font-size:12px}
+.signupCards .player .avatar{width:20px;height:20px}
+.signupCards .player>svg{display:none}
+.signupCards .role svg{width:14px}
+.signupCards>small{grid-column:1/-1}
+.signups>small{display:block;margin-top:5px;font-size:11px}
+.signups+.squads .empty{height:32px;min-height:32px;background:#11141a55;font-size:12px}
+dialog:has(.rhRows){width:min(720px,94%);padding:20px}
+#rhSource{min-height:78px;resize:vertical}
+.rhOptions{display:grid;gap:6px}
+#rhSummary{padding:10px 14px;background:#13161c;border:1px solid var(--line);border-radius:8px;font-size:13px;overflow-wrap:anywhere;max-height:17vh;overflow:auto}
+.rhRows{overflow:auto;max-height:39vh;min-height:90px}
+.rhRow{display:grid;grid-template-columns:1.15fr .85fr 1.25fr;align-items:center;gap:10px;border-bottom:1px solid var(--line);padding:7px 4px;font-size:13px;overflow-wrap:anywhere}
+.rhRow small{display:block}
+dialog:has(.rhRows) form{gap:10px}
+dialog:has(.rhRows) footer{position:sticky;bottom:0;background:var(--panel)}
+@media(max-width:1050px){.signupCards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:810px){
+ .signupCards{grid-template-columns:1fr}
+ .signups{margin:0 -6px;padding:6px}
+ .signups .line{gap:5px}.signups a{margin:0}
+ .signups .line strong{width:100%}
+ .raidTools button,.signups button{font-size:11px;padding:0 5px}
+ .multiBoard>.bar{flex-wrap:wrap}
+ .days .sizes button:not(.quiet){padding:0 8px}
+ .rhRow{grid-template-columns:1fr 1.25fr;gap:4px}
+ .rhRow>div{grid-column:1/-1}
+ .rhRow select{padding:5px;font-size:12px}
+ .rhOptions label{font-size:12px}
+ dialog:has(.rhRows){padding:10px}
+ .actions{flex-wrap:wrap}
+}
+
 
 

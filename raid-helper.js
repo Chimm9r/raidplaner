@@ -1,0 +1,333 @@
+"use strict";
+// Raid-Helper v4. Never fetch the pasted URL directly or request Discord credentials.
+const signUpStates=["Signed up","Absent","Tentative","Queued","Late"];
+function eventNumber(input){
+  const value=input.trim();
+  if(/^\d{15,22}$/.test(value))return value;
+  let url;
+  try {url=new URL(value)}catch{return ""}
+  if(!["http:","https:"].includes(url.protocol))return "";
+  if(/^(?:www\.)?raid-helper\.(xyz|dev)$/.test(url.hostname)){
+    return url.pathname.match(/^\/(?:api\/v4\/)?(?:events?|raids?)\/(\d{15,22})(?:\/|$)/i)?.[1]||"";
+  }
+  if(/^(?:(?:canary|ptb|www)\.)?discord(?:app)?\.com$/.test(url.hostname)){
+    return url.pathname.match(/^\/channels\/\d+\/\d+\/(\d{15,22})\/?$/)?.[1]||"";
+  }
+  return "";
+}
+const normalizeName=s=>s.normalize("NFKC").trim().toLowerCase().replace(/\s+/g," ");
+function parseEvent(payload){
+  const list=payload?.signUps??payload?.signups;
+  if(!Array.isArray(list)||!list.length||list.length>250)throw Error("Expected an event with 1–250 sign-ups.");
+  const text=s=>typeof s==="string"?s.trim().slice(0,100):"";
+  const rows=list.map(entry=>{
+    const name=text(entry?.name);
+    if(!name||name.length>80)throw Error("A sign-up has no valid player name. Check the export.");
+    const job=text(entry.className),roleName=text(entry.roleName),spec=text(entry.specName);
+    const status=[job,roleName,spec,text(entry.status)].join(" ").toLowerCase();
+    let state="Signed up";
+    if(/\b(absent|absence|abwesenheit|abwesend|declined|unavailable|abgemeldet)\b/.test(status))state="Absent";
+    else if(/\b(tentative|maybe|unsure|unsicher|vielleicht|pending)\b/.test(status))state="Tentative";
+    else if(/\b(bench|reserve|queued?|standby|ersatz|waitlist)\b/.test(status))state="Queued";
+    else if(/\b(late|verspätet|später)\b/.test(status))state="Late";
+    const roleText=(roleName+" "+job+" "+spec).toLowerCase();
+    let role="";
+    if(/\b(tanks?|guardian|protection|prot)\b/.test(roleText))role="Tank";
+    else if(/\b(healers?|heal|healing|heiler|holy|restoration|resto|discipline|disc)\b/.test(roleText))role="Healer";
+    else if(/\b(dps|dd|melee|ranged|damage|range)\b/.test(roleText))role="DPS";
+    const cls=/^guardian$/i.test(spec)?8:classes.findIndex(c=>c.toLowerCase()===job.toLowerCase());
+    return {name,job,role,cls:cls===9?-1:cls,spec,state};
+  });
+  const start=new Date(Number(payload.startTime)*1000);
+  const date=payload.startTime&&Number.isFinite(start.getTime())?start.toLocaleString("en-GB",{dateStyle:"medium",timeStyle:"short"}):"";
+  return {title:text(payload.title)||"Raid-Helper event",date,rows};
+}
+function matchSignups(data,target,event){
+  const names=new Map();
+  function add(name,id){
+    const key=normalizeName(name);
+    if(!names.has(key))names.set(key,new Set());
+    names.get(key).add(id);
+  }
+  for(const p of data.players){
+    add(p.name,p.id);
+    if(normalizeName(p.name)==="eqki")add("eKqi",p.id);
+  }
+  for(const r of data.raids)for(const [id,alias] of Object.entries(r.aliases||{}))add(alias,+id);
+  const seen=new Set(),duplicates=new Set();
+  for(const row of event.rows){
+    const key=normalizeName(row.name);
+    if(seen.has(key))duplicates.add(key);
+    seen.add(key);
+  }
+  const raid=data.raids[target];
+  return event.rows.map(row=>{
+    const key=normalizeName(row.name);
+    let options=names.get(key);
+    const partial=!options;
+    if(!options)options=new Set(key.split(/\s*\/\s*|\s+-\s+/).flatMap(part=>[...(names.get(part)||[])]));
+    const remembered=raid.helper?.matches?.find(m=>m.key===key&&m.job===row.job);
+    const duplicate=duplicates.has(key);
+    const id=remembered?.id||(!duplicate&&options.size===1?[...options][0]:0);
+    const reason=duplicate?"Duplicate name":id?partial&&!remembered?"Nickname match":"":options.size?"Ambiguous":"Unknown";
+    return {...row,id,reason,key};
+  }).sort((a,b)=>Number(!a.reason)-Number(!b.reason));
+}
+// Work on a copy. No sign-up, replacement or role change is persisted until Apply.
+function signUpPlan(original,target,eventId,rows,{strict,rolesFromEvent,guests=false}){
+  const data=clone(original),r=data.raids[target],before=r.slots.slice();
+  const used=new Set(),matches=[],states={},conflicts=[],blocked=[],added=[];
+  let skipped=0;
+  let nextId=1+Math.max(0,...data.players.map(p=>p.id));
+  for(const row of rows){
+    if(!row.id){skipped++;continue}
+    let id=row.id;
+    if(id===-1){
+      if(data.players.some(p=>normalizeName(p.name)===row.key)||data.players.length>=500){
+        conflicts.push(row.name);continue;
+      }
+      id=nextId++;
+      data.players.push({id,name:row.name,cls:row.cls<0?9:row.cls,role:row.role||"DPS",alt:"",guest:guests});
+      added.push(row.name);
+    }
+    const p=data.players.find(q=>q.id===id);
+    if(!p||used.has(id)){conflicts.push(p?.name||row.name);continue}
+    used.add(id);
+    states[id]=row.state;
+    if(rows.filter(x=>x.key===row.key&&x.job===row.job).length===1)matches.push({key:row.key,job:row.job,id});
+    if(row.state!=="Signed up")continue;
+    if(rolesFromEvent){
+      if(row.role)r.roles[id]=row.role;
+      if(row.cls>=0){r.classOverrides??={};r.classOverrides[id]=row.cls}
+    }
+    if(!hasPlayer(r,id)&&otherRaid({...data,active:target},id))blocked.push(p.name);
+  }
+  for(const p of data.players){
+    if(used.has(p.id))continue;
+    if(strict)states[p.id]="No response";
+    else if(r.absent.includes(p.id))states[p.id]=r.helper?.states?.[p.id]||"Absent";
+  }
+  r.absent=data.players.filter(p=>states[p.id]&&states[p.id]!=="Signed up").map(p=>p.id);
+  r.slots=before.map(id=>r.absent.includes(id)?0:id);
+  const alternatives=[...new Set(rows.filter(row=>row.reason==="Duplicate name").map(row=>row.name))];
+  r.helper={eventId,states,matches,strict,alternatives};
+  if(eventId)r.eventId=eventId;
+  else delete r.eventId;
+  data.active=target;
+  const removed=before.filter(id=>id&&r.absent.includes(id)).map(id=>r.aliases?.[id]||data.players.find(p=>p.id===id).name);
+  return {data,removed,skipped,added,conflicts,blocked,matched:used.size};
+}
+
+async function readRaidHelper(raw){
+  const value=raw.trim();
+  if(value.startsWith("{")){
+    let obj;
+    try{obj=JSON.parse(value)}catch{throw Error("Invalid JSON. Paste the complete event export.")}
+    return {...parseEvent(obj),eventId:eventNumber(String(obj.id||""))};
+  }
+  const eventId=eventNumber(value);
+  if(!eventId)throw Error("Paste a Raid-Helper Web View link, Discord message link or numeric event ID.");
+  let response;
+  const controller=new AbortController();
+  const timeout=setTimeout(()=>controller.abort(),15000);
+  try{
+    response=await fetch("https://raid-helper.xyz/api/v4/events/"+eventId,{
+      signal:controller.signal,credentials:"omit",referrerPolicy:"no-referrer",cache:"no-store",redirect:"error"
+    });
+    if(!response.ok){
+      if(response.status===429)throw Error("Raid-Helper rate limit reached. Try again later.");
+      if(response.status===404)throw Error("Event not found. Copy the event’s Web View link.");
+      throw Error("Raid-Helper could not load this event (HTTP "+response.status+").");
+    }
+    const obj=await response.json();
+    if(typeof obj.id==="string"&&obj.id!==eventId)throw Error("Raid-Helper returned a different event.");
+    return {...parseEvent(obj),eventId};
+  }catch(err){
+    if(err.name==="AbortError"||err instanceof TypeError||err instanceof SyntaxError)
+      throw Error("Could not read the event. Retry or paste the event JSON instead.");
+    throw err;
+  }finally{clearTimeout(timeout)}
+}
+function openHelper(target=db.active,source=""){
+  const choices=raidsOfSize(db);
+  const eventLink=i=>db.raids[i].eventId?"https://raid-helper.xyz/event/"+db.raids[i].eventId:"";
+  modal("Import from Raid-Helper",`
+    ${field("Destination raid",`<select name="destination">${choices.map(({r,i})=>option(i,r.name+" · "+dateTime(r),target)).join("")}</select>`)}
+    ${field("Web View link, event ID or event JSON",`<textarea id="rhSource" name="source" required maxlength="600000" placeholder="https://raid-helper.xyz/event/…">${esc(source||eventLink(target))}</textarea>`)}
+    <p>Copy the Web View link from the Discord post. Review the sign-ups before applying them. Nothing is sent to Discord.</p>
+    <p role="alert" class="warn" id="rhError" hidden></p>`,"Preview sign-ups",async f=>{
+      const submit=form.querySelector("footer .primary");
+      submit.disabled=true;submit.textContent="Loading…";
+      try{
+        const event=await readRaidHelper(f.source);
+        if(dialog.open&&form.isConnected)reviewHelper(+f.destination,event,f.source);
+      }catch(err){
+        if(!form.isConnected)return;
+        $("#rhError").textContent=err.message;$("#rhError").hidden=false;
+        submit.disabled=false;submit.textContent="Preview sign-ups";
+      }
+    });
+  const form=dialog.querySelector("form");
+  form.elements.destination.onchange=()=>{
+    const i=+form.elements.destination.value;
+    if(form.elements.source.value===eventLink(target)||!form.elements.source.value)form.elements.source.value=eventLink(i);
+    target=i;
+  };
+  if(!source&&eventLink(target))form.requestSubmit();
+  else form.elements.source.focus();
+}
+function reviewHelper(target,event,source){
+  const r=db.raids[target],rows=matchSignups(db,target,event);
+  const sorted=[...db.players].sort((a,b)=>a.name.localeCompare(b.name,"en"));
+  const preview=rows.map((entry,i)=>{
+    const detail=[entry.job,entry.spec,entry.role].filter(Boolean).join(" · ");
+    const canAdd=!db.players.some(p=>normalizeName(p.name)===entry.key);
+    return `<div class="rhRow">
+      <div><b>${esc(entry.name)}</b><small>${esc(detail)}</small>${entry.reason?`<small class="warn">${entry.reason}</small>`:""}</div>
+      <select aria-label="Status for ${esc(entry.name)}" data-index="${i}" data-field="state">${signUpStates.map(s=>option(s,s,entry.state)).join("")}</select>
+      <select aria-label="Roster match for ${esc(entry.name)}" data-index="${i}" data-field="id">
+        ${option(0,"Skip",entry.id)}${canAdd?option(-1,"+ Add to roster",entry.id):""}
+        ${sorted.map(p=>option(p.id,p.name+" · "+classes[playerClass(r,p)],entry.id)).join("")}
+      </select>
+    </div>`;
+  }).join("");
+  let plan;
+  modal("Review sign-ups",`
+    <div><strong>${esc(event.title)} · ${esc(event.date)}</strong>
+    <p>Into ${esc(r.name)} · ${esc(dateTime(r))} · ${r.slots.length}-man</p></div>
+    <div class="rhOptions">
+      <label class="inline"><input type="checkbox" name="specs" checked>Use Raid-Helper classes and roles for this raid</label>
+      <label class="inline"><input type="checkbox" name="strict" ${r.helper?.strict||r.week?"checked":""}>Only allow confirmed sign-ups</label>
+    </div>
+    <div id="rhSummary" aria-live="polite"></div>
+    <div class="rhRows">${preview}</div>
+    <small>Only signed-up players are eligible among imported entries. Other responses free their slots. Skipped names are ignored. Updates are saved in this browser.</small>
+    ${btn("rhBack","undo-2","Change event","quiet")}`,"Apply sign-ups",()=>{
+      if(!plan?.matched||plan.conflicts.length)return;
+      failedEvents.delete(event.eventId);
+      change(()=>{
+        db=plan.data;view="plan";overview=false;absences=false;query=filter="";
+      },plan.matched+" responses imported · "+plan.removed.length+" slots freed");
+    });
+  const form=dialog.querySelector("form");
+  form.querySelector('[data-a="rhBack"]').onclick=()=>openHelper(target,source);
+  function refresh(){
+    plan=signUpPlan(db,target,event.eventId,rows,{strict:form.elements.strict.checked,rolesFromEvent:form.elements.specs.checked});
+    const lines=[
+      [plan.conflicts,"Resolve duplicate matches"],
+      [plan.removed,"Will leave the lineup"],
+      [plan.blocked,"In another raid"],
+      [plan.added,"New roster members"]
+    ];
+    const counts=signUpStates.map(s=>[s,rows.filter(row=>row.state===s).length]).filter(([,n])=>n);
+    $("#rhSummary").innerHTML=`<b>${counts.map(([s,n])=>n+" "+s).join(" · ")}</b>
+      <p>${plan.matched} matched · ${plan.skipped} skipped · ${plan.removed.length} slots freed</p>
+      ${lines.map(([names,label])=>names.length?`<p class="warn">${label} — ${esc(names.join(", "))}</p>`:"").join("")}`;
+    form.querySelector("footer .primary").disabled=!plan.matched||!!plan.conflicts.length;
+  }
+  form.onchange=e=>{
+    const {index,field}=e.target.dataset;
+    if(index!==undefined)rows[+index][field]=field==="id"?+e.target.value:e.target.value;
+    refresh();
+  };
+  dialog.scrollTop=0;refresh();
+}
+// Only these event references are published. Response data stays in the browser.
+const raidCalendar=[
+  ["2026-12-23","Wednesday","1583554301673087078","23–28 Dec"],
+  ["2026-12-28","Monday","1583554332224131204","23–28 Dec"],
+  ["2026-12-30","Wednesday","1583554902632824834","30 Dec – 4 Jan"],
+  ["2027-01-04","Monday","1583554954839335016","30 Dec – 4 Jan"]
+];
+const loadingEvents=new Set(), failedEvents=new Map();
+function installCalendar(data){
+  const priest=data.players.find(p=>normalizeName(p.name)==="suqerella");
+  if(priest?.cls===9)priest.cls=4;
+  if(data.calendarInstalled||data.raids.length>96)return data;
+  data.calendarInstalled=true;
+  const first=data.raids.length;
+  for(const [date,name,eventId,week] of raidCalendar){
+    if(!data.raids.some(r=>r.eventId===eventId))
+      data.raids.push({...emptyRaid(),name,date,eventId,week,end:""});
+  }
+  if(data.raids[first]&&data.raids[data.active].slots.length===20)data.active=first;
+  return data;
+}
+function weekPicker(){
+  const weeks=new Map();
+  for(const [i,r] of db.raids.entries()){
+    if(r.slots.length===raid.slots.length&&!weeks.has(r.week||""))weeks.set(r.week||"",i);
+  }
+  if(weeks.size<2)return "";
+  const ordered=[...weeks].sort((a,b)=>(db.raids[a[1]].date||"9999").localeCompare(db.raids[b[1]].date||"9999"));
+  return `<div class="sizes weeks">${ordered.map(([week,i])=>btn("week:"+i,"",esc(week||"Original plan"),(raid.week||"")===week?"current":"")).join("")}</div>`;
+}
+function helperAction(i){
+  const r=db.raids[i];
+  return btn("helper:"+i,r.eventId?"refresh-cw":"download",r.eventId?"Sync":"Raid-Helper","plain","Import from Raid-Helper");
+}
+function signupPanel(r,i){
+  if(!r.eventId||readonly)return "";
+  const ready=!!r.helper;
+  const available=db.players.filter(p=>eligible(db,r,p.id)&&sharedBench(db,p.id));
+  const names=available.sort((a,b)=>a.name.localeCompare(b.name,"en"));
+  const count=Object.values(r.helper?.states||{}).filter(s=>s==="Signed up").length;
+  const fail=failedEvents.get(r.eventId);
+  return `<section class="signups">
+    <div class="line"><strong>${ready?"Available · "+available.length:"Raid-Helper"}</strong>
+    <small>${ready?count+" signed up":fail?"": "Loading…"}</small>
+    <a href="https://raid-helper.xyz/event/${r.eventId}" rel="noreferrer" target="_blank">Event ↗</a>
+    ${helperAction(i)}</div>
+    ${fail?`<p class="warn">${esc(fail)}</p>`:""}
+    ${ready?`<div class="signupCards">${names.map(p=>overviewCard(r,i,-1,p.id)).join("")||"<small>No more confirmed players available.</small>"}</div>`:""}
+    ${r.helper?.alternatives?.length?`<small>Multiple specs · ${esc(r.helper.alternatives.join(", "))}. Choose one in Sync.</small>`:""}
+  </section>`;
+}
+function firstEventPlan(original,index,event){
+  const rows=matchSignups(original,index,event);
+  // One choice per character. Prefer the roster class if a player listed two specs.
+  const groups=new Map(),alternatives=[];
+  for(const row of rows){
+    if(!groups.has(row.key))groups.set(row.key,[]);
+    groups.get(row.key).push(row);
+  }
+  for(const group of groups.values()){
+    const row=group[0];
+    if(group.length>1){
+      alternatives.push(row.name);
+      const single=matchSignups(original,index,{rows:[row]})[0];
+      const p=original.players.find(p=>p.id===single.id);
+      if(group.some(entry=>entry.state!==row.state))continue;
+      const chosen=group.find(entry=>entry.cls===p?.cls)||row;
+      chosen.id=single.id||(!p&&single.reason==="Unknown"&&row.state==="Signed up"?-1:0);
+    }else if(!row.id&&row.reason==="Unknown"&&row.state==="Signed up")row.id=-1;
+  }
+  const plan=signUpPlan(original,index,event.eventId,rows,{strict:true,rolesFromEvent:true,guests:true});
+  if(plan.conflicts.length)throw Error("Check conflicting names in Sync.");
+  plan.data.raids[index].helper.alternatives=alternatives;
+  plan.data.active=original.active;
+  return plan.data;
+}
+async function loadSignups(){
+  if(readonly)return;
+  const pending=raidsOfSize(db).filter(({r})=>r.eventId&&!r.helper&&!r.slots.some(Boolean)&&!failedEvents.has(r.eventId)&&!loadingEvents.has(r.eventId));
+  if(!pending.length)return;
+  const results=await Promise.all(pending.map(async({r})=>{
+    const id=r.eventId;
+    loadingEvents.add(id);
+    try{return await readRaidHelper(id)}
+    catch(err){failedEvents.set(id,err.message);return null}
+    finally{loadingEvents.delete(id)}
+  }));
+  if(readonly)return;
+  for(const event of results){
+    if(!event)continue;
+    const i=db.raids.findIndex(r=>r.eventId===event.eventId&&!r.helper&&!r.slots.some(Boolean));
+    if(i===-1)continue;
+    try{db=validate(firstEventPlan(db,i,event))}
+    catch(err){failedEvents.set(event.eventId,err.message)}
+  }
+  save();render();
+}
+
+

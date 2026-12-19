@@ -5,26 +5,35 @@ const clone = obj => structuredClone(obj);
 function hasPlayer(raid,id) { return id !== 0 && raid.slots.includes(id) }
 function playerRole(raid,p) { return raid.roles[p.id] || p.role }
 function playerClass(raid,p) { return raid.classOverrides?.[p.id] ?? p.cls }
+function samePool(a,b){
+  return a.slots.length===b.slots.length && (a.week||"")===(b.week||"");
+}
+function eligible(db,r,id){
+  if(!id||r.absent.includes(id))return false;
+  if(r.eventId&&!r.helper)return false;
+  if(r.helper?.strict || db.players.find(p=>p.id===id)?.guest)return r.helper?.states[id]==="Signed up";
+  return true;
+}
 function otherRaid(db,id) {
-  const size=db.raids[db.active].slots.length;
-  return db.raids.find((r,i)=>i!==db.active && r.slots.length===size && hasPlayer(r,id));
+  return db.raids.find((r,i)=>i!==db.active && samePool(r,db.raids[db.active]) && hasPlayer(r,id));
 }
 function onBench(db,id) {
   const raid=db.raids[db.active];
-  return !raid.absent.includes(id) && !hasPlayer(raid,id) && !otherRaid(db,id);
+  return eligible(db,raid,id) && !hasPlayer(raid,id) && !otherRaid(db,id);
 }
 function raidsOfSize(db){
-  return db.raids.map((r,i)=>({r,i})).filter(({r})=>r.slots.length===db.raids[db.active].slots.length);
+  return db.raids.map((r,i)=>({r,i})).filter(({r})=>samePool(r,db.raids[db.active]))
+    .sort((a,b)=>(a.r.date||"9999").localeCompare(b.r.date||"9999"));
 }
 function sharedBench(db,id){
   const raids=raidsOfSize(db);
-  return !raids.some(({r})=>hasPlayer(r,id)) && raids.some(({r})=>!r.absent.includes(id));
+  return !raids.some(({r})=>hasPlayer(r,id)) && raids.some(({r})=>eligible(db,r,id));
 }
 // A slot is identified by its raid and offset. A player can have legacy
 // placements in multiple lineups, so an id alone cannot identify the source.
 function moveProblem(db,source,target){
   const from=db.raids[source.raid],to=db.raids[target.raid];
-  if(!from||!to||from.slots.length!==to.slots.length)return "Choose raids of the same size.";
+  if(!from||!to||!samePool(from,to))return "Choose raids of the same size and week.";
   if(source.slot===-1){
     if(target.slot===-1 || !sharedBench(db,source.id))return "Choose an available bench player.";
   }else if(!source.id || from.slots[source.slot]!==source.id)return "Choose a player first.";
@@ -33,7 +42,7 @@ function moveProblem(db,source,target){
   if(back===undefined)return "Choose a valid slot.";
   if(source.slot>=0 && source.raid===target.raid)return "";
   if(hasPlayer(to,source.id)||source.slot>=0&&hasPlayer(from,back))return "A player is already in the destination raid.";
-  if(to.absent.includes(source.id)||source.slot>=0&&from.absent.includes(back))return "A player is marked absent for the destination raid.";
+  if(!eligible(db,to,source.id)||source.slot>=0&&back&&!eligible(db,from,back))return "A player is not available for the destination raid.";
   return "";
 }
 function transfer(db,source,target){
@@ -43,7 +52,7 @@ function transfer(db,source,target){
   const back=target.slot<0?0:to.slots[target.slot];
   if(source.slot>=0)from.slots[source.slot]=back;
   if(target.slot>=0)to.slots[target.slot]=source.id;
-  if(from===to||source.slot<0||target.slot<0)return;
+  if(from===to||source.slot<0||target.slot<0||from.helper||to.helper)return;
   // Carry the displayed spec and character name with each player. Keep
   // the other raid's previous overrides available for a return transfer.
   for(const id of [source.id,back].filter(Boolean)){
@@ -63,6 +72,7 @@ function place(raid,id,index) {
   if (index >= 0) raid.slots[index] = id;
 }
 function toggleAbsent(raid,id) {
+  if(raid.helper)raid.helper.states[id]=raid.absent.includes(id)?"Signed up":"Absent";
   if (raid.absent.includes(id)) raid.absent = raid.absent.filter(n=>n!==id);
   else { place(raid,id,-1); raid.absent.push(id) }
 }
@@ -118,6 +128,9 @@ function snapshot(db) {
   const ids = new Set(raid.slots.filter(Boolean));
   for (const t of assignments(raid)) for (const n of [t.who,t.target,t.kick]) if(n) ids.add(n);
   raid.absent=[];
+  delete raid.helper;
+  delete raid.eventId;
+  delete raid.week;
   raid.roles=Object.fromEntries(Object.entries(raid.roles).filter(([id])=>ids.has(+id)));
   raid.classOverrides=Object.fromEntries(Object.entries(raid.classOverrides||{}).filter(([id])=>ids.has(+id)));
   raid.aliases=Object.fromEntries(Object.entries(raid.aliases||{}).filter(([id])=>ids.has(+id)));
@@ -230,6 +243,16 @@ function validate(db) {
     for(const [id,cls] of Object.entries(r.classOverrides||{})) check(ids.has(+id) && Number.isInteger(cls) && classes[cls]);
     for(const [id,name] of Object.entries(r.aliases||{}))check(ids.has(+id) && str(name) && name.trim());
     check(r.afterMain===undefined || typeof r.afterMain==="boolean");
+    check(r.week===undefined||str(r.week));
+    check(r.eventId===undefined||str(r.eventId)&&/^\d{15,22}$/.test(r.eventId));
+    if(r.helper!==undefined){
+      const {eventId,states,matches}=r.helper;
+      check(str(eventId)&&(!eventId||/^\d{15,22}$/.test(eventId)));
+      check(!r.helper.alternatives||list(r.helper.alternatives,250)&&r.helper.alternatives.every(str));
+      check(states&&typeof states==="object"&&!Array.isArray(states)&&list(matches,250));
+      for(const [id,state] of Object.entries(states))check(ids.has(+id)&&["Signed up","Absent","Tentative","Queued","Late","No response"].includes(state));
+      for(const m of matches)check(str(m.key)&&str(m.job)&&ids.has(m.id));
+    }
     check([r.tasks,r.totems,r.boss].every(a=>list(a,200)));
     for(const t of r.tasks) check(str(t.type) && ref(t.who) && ref(t.target) && str(t.detail) && str(t.note));
     for(const t of r.totems) check(ref(t.who) && list(t.items,4) && t.items.length===4 && t.items.every(str));
